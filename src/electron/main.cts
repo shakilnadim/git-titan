@@ -4,7 +4,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, createCommit, deleteRemoteBranch, getConflict, getDetails, getDiff, getLocalChanges, getLocalDiff, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, mergeBranches, openRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import { abortMerge, createCommit, deleteLocalBranch, deleteRemoteBranch, getConflict, getDetails, getDiff, getLocalChanges, getLocalDiff, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, mergeBranches, openRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { ChangeGroup, CommitDetails, ConflictResolution, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
@@ -228,22 +228,35 @@ app.whenReady().then(() => {
 
   ipcMain.handle('repo:branch-menu', (event, path: string, branch: string, kind: 'branch' | 'remote') => {
     const owner = requireWindow(event);
-    if (!hasBranch(requireRepository(event, path), branch, kind)) throw new Error('This branch is no longer in the repository list.');
+    const repo = requireRepository(event, path);
+    if (!hasBranch(repo, branch, kind)) throw new Error('This branch is no longer in the repository list.');
     const items: MenuItemConstructorOptions[] = [
       { id: 'copy-branch-name', label: 'Copy branch name', click: () => clipboard.writeText(branch) },
     ];
     if (kind === 'branch') items.push({ id: 'rename-branch', label: 'Rename branch', click: () => {
       if (!owner.isDestroyed()) owner.webContents.send('repo:rename-requested', path, branch);
     } });
-    if (kind === 'remote') items.push({ id: 'delete-remote-branch', label: 'Delete remote branch…', click: () => {
-      if (!owner.isDestroyed()) owner.webContents.send('repo:remote-branch-delete-requested', path, branch);
-    } });
+    items.push({
+      id: kind === 'remote' ? 'delete-remote-branch' : 'delete-local-branch',
+      label: kind === 'remote' ? 'Delete remote branch…' : 'Delete branch…',
+      enabled: kind === 'remote' || repo.branch !== branch,
+      click: () => { if (!owner.isDestroyed()) owner.webContents.send('repo:branch-delete-requested', path, branch, kind); },
+    });
     Menu.buildFromTemplate(items).popup({ window: owner });
   });
 
   ipcMain.handle('repo:rename-branch', (event, path: string, branch: string, newName: string) => mutate(event, path, async () => {
     if (!hasBranch(requireRepository(event, path), branch, 'branch')) throw new Error('This branch is no longer in the repository list.');
     await renameBranch(path, branch, newName);
+    return reloadRepository(path);
+  }));
+
+  ipcMain.handle('repo:delete-local-branch', (event, path: string, branch: string, expectedId: string, force = false) => mutate(event, path, async () => {
+    if (typeof force !== 'boolean') throw new Error('Invalid branch deletion option.');
+    const ref = requireRepository(event, path).refs.find((ref) => ref.kind === 'branch' && ref.name === branch);
+    if (!ref || ref.id !== expectedId) throw new Error('The local branch changed. Review it before trying again.');
+    const outcome = await deleteLocalBranch(path, branch, expectedId, force);
+    if (outcome === 'unmerged') return { unmerged: true as const };
     return reloadRepository(path);
   }));
 

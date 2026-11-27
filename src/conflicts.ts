@@ -9,6 +9,7 @@ export function scanConflictBlocks(text: string, markerSize: number) {
 
   for (const [index, line] of text.split(/(?<=\n)/).entries()) {
     const start = offset;
+    
     offset += line.length;
     const kind = marker.exec(line)?.[1];
     if (kind === '<') {

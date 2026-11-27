@@ -75,7 +75,8 @@ export type Titan = {
   switchBranch: (repository: string, branch: string, create: boolean) => Promise<RepositoryUpdate>;
   branchMenu: (repository: string, branch: string, kind: 'branch' | 'remote') => Promise<void>;
   onRenameBranch: (listener: (repository: string, branch: string) => void) => () => void;
-  onDeleteRemoteBranch: (listener: (repository: string, branch: string) => void) => () => void;
+  onDeleteBranch: (listener: (repository: string, branch: string, kind: 'branch' | 'remote') => void) => () => void;
+  deleteLocalBranch: (repository: string, branch: string, expectedId: string, force: boolean) => Promise<RepositoryUpdate | { unmerged: true }>;
   remoteBranchTarget: (repository: string, branch: string) => Promise<RemoteBranchTarget>;
   deleteRemoteBranch: (repository: string, target: RemoteBranchTarget) => Promise<RepositoryUpdate>;
   renameBranch: (repository: string, branch: string, newName: string) => Promise<RepositoryUpdate>;

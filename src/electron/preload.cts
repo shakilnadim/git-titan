@@ -25,11 +25,12 @@ const titan: Titan = {
     ipcRenderer.on('repo:rename-requested', handle);
     return () => { ipcRenderer.off('repo:rename-requested', handle); };
   },
-  onDeleteRemoteBranch: (listener) => {
-    const handle = (_event: unknown, path: string, branch: string) => listener(path, branch);
-    ipcRenderer.on('repo:remote-branch-delete-requested', handle);
-    return () => { ipcRenderer.off('repo:remote-branch-delete-requested', handle); };
+  onDeleteBranch: (listener) => {
+    const handle = (_event: unknown, path: string, branch: string, kind: 'branch' | 'remote') => listener(path, branch, kind);
+    ipcRenderer.on('repo:branch-delete-requested', handle);
+    return () => { ipcRenderer.off('repo:branch-delete-requested', handle); };
   },
+  deleteLocalBranch: (path, branch, id, force) => ipcRenderer.invoke('repo:delete-local-branch', path, branch, id, force),
   remoteBranchTarget: (path, branch) => ipcRenderer.invoke('repo:remote-branch-target', path, branch),
   deleteRemoteBranch: (path, target) => ipcRenderer.invoke('repo:delete-remote-branch', path, target),
   renameBranch: (path, branch, newName) => ipcRenderer.invoke('repo:rename-branch', path, branch, newName),

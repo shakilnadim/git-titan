@@ -14,16 +14,19 @@ const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 async function git(folder: string, args: string[], options: {
   onExitOne?: 'empty' | 'diff'; input?: string; timeout?: number; network?: boolean; literalPathspecs?: boolean;
+  locale?: 'C';
 } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^GIT_/i.test(key) || (options.network && /^GIT_(?:ASKPASS|SSH|SSH_COMMAND|SSH_VARIANT)$/i.test(key)),
   ));
   if (options.network) env.GIT_TERMINAL_PROMPT = '0';
+  if (options.locale) env.LC_ALL = options.locale;
   const wsl = wslLocation(folder);
   try {
     const pathspecFlags = options.literalPathspecs === false ? [] : ['--literal-pathspecs'];
     const gitArgs = ['--no-pager', '--no-optional-locks', ...pathspecFlags, '-c', 'core.fsmonitor=false', '-C', wsl?.path ?? folder, ...args];
-    const command = wsl ? wslCommand(wsl.distro, ['env', 'GIT_TERMINAL_PROMPT=0', 'git', ...gitArgs]) : gitArgs;
+    const command = wsl ? wslCommand(wsl.distro, ['env', 'GIT_TERMINAL_PROMPT=0',
+      ...(options.locale ? [`LC_ALL=${options.locale}`] : []), 'git', ...gitArgs]) : gitArgs;
     const gitProcess = exec(wsl ? 'wsl.exe' : 'git', command, {
       env, windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout: options.timeout ?? 20_000,
     });
@@ -439,6 +442,18 @@ export async function renameBranch(path: string, branch: string, newName: string
   await git(path, ['branch', '--move', '--', branch, newName], { timeout: 120_000 });
 }
 
+export async function deleteLocalBranch(path: string, branch: string, expectedId: string, force: boolean) {
+  const tip = await git(path, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { onExitOne: 'empty' });
+  if (!tip || tip.trim() !== expectedId) throw new Error('The local branch changed. Reopen the repository before trying again.');
+  try {
+    await git(path, ['branch', force ? '-D' : '--delete', '--', branch], { timeout: 120_000, locale: 'C' });
+  } catch (reason) {
+    if (!force && reason instanceof Error && /^error: (?:the )?branch .+ is not fully merged\.?\r?$/im.test(reason.message)) return 'unmerged';
+    throw reason;
+  }
+  return 'deleted';
+}
+
 export async function mergeBranches(path: string, source: string, destination: string, expectedBranch: string, squash: boolean) {
   const sourceRef = `refs/heads/${source}`;
   const [branch, changes, sourceId, destinationId] = await Promise.all([
@@ -552,14 +567,26 @@ export async function deleteRemoteBranch(path: string, expected: RemoteBranchTar
   if (target.id !== expected.id || target.remote !== expected.remote || target.ref !== expected.ref) {
     throw new Error('The remote branch changed. Review it before trying again.');
   }
-  const destinations = await git(path, ['remote', 'get-url', '--push', '--all', target.remote]);
-  if (destinations.trimEnd().split(/\r?\n/).length !== 1) {
+  const urls = await git(path, ['remote', 'get-url', '--push', '--all', target.remote]);
+  const destinations = urls.trimEnd().split(/\r?\n/);
+  if (destinations.length !== 1) {
     throw new Error('This remote has multiple push destinations. Choose a remote with one push destination to delete a branch.');
   }
-  await git(path, [
-    'push', '--no-mirror', '--no-follow-tags', '--recurse-submodules=no',
-    `--force-with-lease=${target.ref}:${target.id}`, '--delete', '--', target.remote, target.ref,
-  ], { network: true, timeout: 120_000 });
+  const branch = target.ref.slice('refs/heads/'.length);
+  const defaultBranchError = () => new Error(`“${branch}” is the default branch on “${target.remote}”. Change the default branch on the remote server, then try again.`);
+  const remoteHead = await git(path, ['ls-remote', '--symref', '--', destinations[0], 'HEAD'], { network: true, timeout: 10_000 })
+    .catch(() => '');
+  if (/^ref: (\S+)\tHEAD\r?$/m.exec(remoteHead)?.[1] === target.ref) throw defaultBranchError();
+
+  try {
+    await git(path, [
+      'push', '--no-mirror', '--no-follow-tags', '--recurse-submodules=no',
+      `--force-with-lease=${target.ref}:${target.id}`, '--delete', '--', target.remote, target.ref,
+    ], { network: true, timeout: 120_000 });
+  } catch (reason) {
+    if (reason instanceof Error && /refusing to delete the (?:current|default) branch/i.test(reason.message)) throw defaultBranchError();
+    throw reason;
+  }
 
   // Git updates one tracking ref per pushed ref. An additional fetch mapping can leave the selected alias behind.
   const trackingRef = `refs/remotes/${target.trackingName}`;

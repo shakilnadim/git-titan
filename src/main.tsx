@@ -24,6 +24,7 @@ type StashControls = {
 type SyncStatus = { branch: string; running?: RemoteAction; error?: string; feedback?: SuccessNotice };
 type RepositoryForm = { mode: 'create'; name: string } | { mode: 'rename'; oldName: string; name: string } | { mode: 'stash' };
 type BranchMerge = { source: string; destination: string; currentBranch: string };
+type BranchDeletion = { kind: 'branch'; name: string; id: string; force: boolean } | { kind: 'remote'; target: RemoteBranchTarget };
 type HistoryBadge = { kind: 'tag'; name: string } | { kind: 'branch'; name: string; local: boolean; remotes: string[] };
 type PendingAbort = { expected: string; squash: boolean };
 const branchDragType = 'application/x-git-titan-branch';
@@ -233,7 +234,7 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
   const [busy, setBusy] = useState(false);
   const [merge, setMerge] = useState<BranchMerge>();
   const [branchFeedback, setBranchFeedback] = useState<SuccessNotice>();
-  const [remoteToDelete, setRemoteToDelete] = useState<RemoteBranchTarget>();
+  const [branchToDelete, setBranchToDelete] = useState<BranchDeletion>();
   const [dropTarget, setDropTarget] = useState<string>();
   const dragSource = useRef<string | null>(null);
   const available = new Set(repo.commits.map(({ id }) => id));
@@ -244,22 +245,32 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
     setActionForm({ mode: 'rename', oldName: branch, name: branch });
   }), [repo.path, busy, setActionForm]);
 
-  useEffect(() => window.titan.onDeleteRemoteBranch((path, branch) => {
+  useEffect(() => window.titan.onDeleteBranch((path, branch, kind) => {
     if (path !== repo.path || busy) return;
-    window.titan.remoteBranchTarget(path, branch).then(setRemoteToDelete, (reason) => onError(message(reason)));
-  }), [repo.path, busy, onError]);
+    if (kind === 'remote') {
+      window.titan.remoteBranchTarget(path, branch).then((target) => setBranchToDelete({ kind, target }), (reason) => onError(message(reason)));
+    } else if (branch !== repo.branch) {
+      const ref = repo.refs.find((entry) => entry.kind === 'branch' && entry.name === branch);
+      if (ref) setBranchToDelete({ kind, name: ref.name, id: ref.id, force: false });
+    }
+  }), [repo.path, repo.branch, repo.refs, busy, onError]);
 
-  async function confirmDeleteRemoteBranch(target: RemoteBranchTarget) {
-    setRemoteToDelete(undefined);
+  async function confirmDeleteBranch(deletion: BranchDeletion) {
+    setBranchToDelete(undefined);
     setBranchFeedback(undefined);
     setBusy(true);
     try {
-      const result = await window.titan.deleteRemoteBranch(repo.path, target);
+      const result = deletion.kind === 'remote' ? await window.titan.deleteRemoteBranch(repo.path, deletion.target)
+        : await window.titan.deleteLocalBranch(repo.path, deletion.name, deletion.id, deletion.force);
+      if ('unmerged' in result) {
+        if (deletion.kind === 'branch') setBranchToDelete({ ...deletion, force: true });
+        return;
+      }
       if ('repo' in result) {
         onBranchChanged(result.repo, false);
-        setBranchFeedback(successNotice(`Deleted ${target.trackingName}.`));
+        setBranchFeedback(successNotice(`Deleted ${deletion.kind === 'remote' ? deletion.target.trackingName : deletion.name}.`));
       } else {
-        onError(`Remote branch deleted. Reopen the repository to refresh its references.\n${result.refreshError}`);
+        onError(`Branch deleted. Reopen the repository to refresh its references.\n${result.refreshError}`);
       }
     } catch (reason) {
       onError(message(reason));
@@ -338,10 +349,18 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
       Merge <strong>{merge.source}</strong> into <strong>{merge.destination}</strong>?
       {merge.currentBranch !== merge.destination && <> Git Titan will check out <strong>{merge.destination}</strong> first.</>}
     </Popup>}
-    {remoteToDelete && <Popup heading="Delete remote branch?" onDismiss={() => setRemoteToDelete(undefined)} actions={<>
-      <button type="button" className="open-button secondary" autoFocus onClick={() => setRemoteToDelete(undefined)}>Cancel</button>
-      <button type="button" className="open-button danger-button" onClick={() => void confirmDeleteRemoteBranch(remoteToDelete)}>Delete branch</button>
-    </>}>Delete <strong>{remoteToDelete.ref.slice('refs/heads/'.length)}</strong> from remote <strong>{remoteToDelete.remote}</strong>?</Popup>}
+    {branchToDelete && <Popup heading={branchToDelete.kind === 'remote' ? 'Delete remote branch?'
+      : branchToDelete.force ? 'Force delete local branch?' : 'Delete local branch?'}
+      onDismiss={() => setBranchToDelete(undefined)} actions={<>
+        <button type="button" className="open-button secondary" autoFocus onClick={() => setBranchToDelete(undefined)}>Cancel</button>
+        <button type="button" className="open-button danger-button" onClick={() => void confirmDeleteBranch(branchToDelete)}>
+          {branchToDelete.kind === 'branch' && branchToDelete.force ? 'Force delete branch' : 'Delete branch'}
+        </button>
+      </>}>
+      {branchToDelete.kind === 'remote' ? <>Delete <strong>{branchToDelete.target.ref.slice('refs/heads/'.length)}</strong> from remote <strong>{branchToDelete.target.remote}</strong>?</>
+        : branchToDelete.force ? <><strong>{branchToDelete.name}</strong> is not fully merged. Force deleting it can make unmerged commits harder to recover.</>
+          : <>Delete the local branch <strong>{branchToDelete.name}</strong>?</>}
+    </Popup>}
     {branchFeedback && <SuccessMessage notice={branchFeedback} className="stash-feedback" onDismiss={() => setBranchFeedback(undefined)} />}
     {form && <form className="branch-form" onSubmit={(event) => { event.preventDefault(); submitBranch(); }}>
       <label>{form.mode === 'rename' ? 'New branch name' : 'Branch name'}

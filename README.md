@@ -22,6 +22,8 @@ Use **Pull** to fast-forward the current branch from its upstream. Use **Push** 
 
 To delete a branch on the server, right-click it under **Remote branches**, select **Delete remote branch…**, and confirm the branch and remote.
 
+To delete a local branch, right-click it under **Local branches** and choose **Delete branch…**. If Git reports that the branch is unmerged, Git Titan asks whether to force delete it. Git still protects checked-out branches.
+
 Use **Stash** to save staged and unstaged changes temporarily. Add a message or select **Include untracked files** if needed. Select a stash in the commit graph or the References sidebar, then select a changed file to open its diff. In the sidebar, **Apply** restores a stash and keeps it in the list. **Pop** restores it and removes it from the list after a successful restore. Both restore the staged state.
 
 ## Run locally

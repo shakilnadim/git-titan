@@ -345,7 +345,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
             clipboard.writeText = (text) => { copied = text; };
             try {
               this.getMenuItemById(action).click();
-              resolve({ labels: this.items.map(({ label }) => label), copied });
+              resolve({ labels: this.items.map(({ label }) => label), disabled: this.items.filter(({ enabled }) => !enabled).map(({ id }) => id), copied });
             } finally {
               clipboard.writeText = writeText;
             }
@@ -450,10 +450,10 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     const renameField = references.getByRole('textbox', { name: 'New branch name' });
     const rename = references.getByRole('button', { name: 'Rename', exact: true });
     assert.deepEqual(await chooseBranchAction(topicBranch, 'copy-branch-name'), {
-      labels: ['Copy branch name', 'Rename branch'], copied: 'topic/titan',
+      labels: ['Copy branch name', 'Rename branch', 'Delete branch…'], disabled: ['delete-local-branch'], copied: 'topic/titan',
     });
     assert.deepEqual(await chooseBranchAction(references.getByRole('button', { name: 'origin/main', exact: true }), 'copy-branch-name'), {
-      labels: ['Copy branch name', 'Delete remote branch…'], copied: 'origin/main',
+      labels: ['Copy branch name', 'Delete remote branch…'], disabled: [], copied: 'origin/main',
     });
     await chooseBranchAction(topicBranch, 'rename-branch');
     assert.equal(await renameField.inputValue(), 'topic/titan');
@@ -472,8 +472,54 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await chooseBranchAction(references.getByRole('button', { name: 'topic/renamed', exact: true }), 'rename-branch');
     await renameField.fill('topic/archive');
     await rename.click();
-    await references.getByRole('button', { name: 'topic/archive', exact: true }).waitFor();
+    const archiveBranch = references.getByRole('button', { name: 'topic/archive', exact: true });
+    await archiveBranch.waitFor();
     assert.equal(git('branch', '--show-current').trim(), 'main');
+
+    const uniqueTip = git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Unique local work').trim();
+    git('update-ref', 'refs/heads/unmerged-work', uniqueTip);
+    git('update-ref', 'refs/remotes/origin/topic/archive', originalHead.trim());
+    await openFolder(repo);
+    const deleteDialog = page.getByRole('dialog', { name: 'Delete local branch?' });
+    const deleteBranch = deleteDialog.getByRole('button', { name: 'Delete branch', exact: true });
+    const forceDialog = page.getByRole('dialog', { name: 'Force delete local branch?' });
+    const forceDelete = forceDialog.getByRole('button', { name: 'Force delete branch', exact: true });
+    const unmergedBranch = references.getByRole('button', { name: 'unmerged-work', exact: true });
+    await chooseBranchAction(unmergedBranch, 'delete-local-branch');
+    await deleteBranch.click();
+    await forceDialog.getByText(/unmerged-work is not fully merged/).waitFor();
+    assert.equal(git('rev-parse', 'refs/heads/unmerged-work').trim(), uniqueTip);
+    await forceDialog.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(git('rev-parse', 'refs/heads/unmerged-work').trim(), uniqueTip);
+
+    await chooseBranchAction(unmergedBranch, 'delete-local-branch');
+    await deleteBranch.click();
+    await forceDelete.waitFor();
+    git('update-ref', 'refs/heads/unmerged-work', originalHead.trim());
+    await forceDelete.click();
+    await gitError.getByText(/The local branch changed/).waitFor();
+    assert.equal(await forceDialog.count(), 0);
+    assert.equal(git('rev-parse', 'refs/heads/unmerged-work'), originalHead);
+    await gitError.getByRole('button', { name: 'Close' }).click();
+    git('update-ref', 'refs/heads/unmerged-work', uniqueTip);
+
+    await chooseBranchAction(unmergedBranch, 'delete-local-branch');
+    await deleteBranch.click();
+    await forceDelete.click();
+    await references.getByRole('status').filter({ hasText: 'Deleted unmerged-work.' }).waitFor();
+    await unmergedBranch.waitFor({ state: 'hidden' });
+    assert.equal(git('branch', '--list', 'unmerged-work'), '');
+
+    await chooseBranchAction(archiveBranch, 'delete-local-branch');
+    await deleteDialog.getByText('Delete the local branch topic/archive?', { exact: true }).waitFor();
+    await deleteDialog.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(git('rev-parse', 'refs/heads/topic/archive'), originalHead);
+    await chooseBranchAction(archiveBranch, 'delete-local-branch');
+    await deleteBranch.click();
+    await references.getByRole('status').filter({ hasText: 'Deleted topic/archive.' }).waitFor();
+    await archiveBranch.waitFor({ state: 'hidden' });
+    assert.equal(git('branch', '--list', 'topic/archive'), '');
+    assert.equal(git('rev-parse', 'refs/remotes/origin/topic/archive'), originalHead);
 
     const localRow = history.getByRole('button', { name: 'Local Changes' });
     const local = page.getByRole('complementary', { name: 'Local changes' });
@@ -747,7 +793,7 @@ test('publish, push, pull and delete branches through local Git remotes', { time
     const remoteBranch = refs.getByRole('button', { name: 'origin/cleanup', exact: true });
     const confirmation = page.getByRole('dialog', { name: 'Delete remote branch?' });
     const gitError = page.getByRole('alertdialog', { name: 'Git error' });
-    async function requestDeletion() {
+    async function requestDeletion(ref = remoteBranch, text = 'Delete obsolete from remote origin?') {
       await app.evaluate(({ Menu }) => {
         const popup = Menu.prototype.popup;
         Menu.prototype.popup = function () {
@@ -755,11 +801,17 @@ test('publish, push, pull and delete branches through local Git remotes', { time
           this.getMenuItemById('delete-remote-branch').click();
         };
       });
-      await remoteBranch.click({ button: 'right' });
+      await ref.click({ button: 'right' });
       await confirmation.or(gitError).waitFor();
       assert.equal(await gitError.isVisible(), false, await gitError.allTextContents());
-      await confirmation.getByText('Delete obsolete from remote origin?', { exact: true }).waitFor();
+      await confirmation.getByText(text, { exact: true }).waitFor();
     }
+    await requestDeletion(refs.getByRole('button', { name: 'backup/main', exact: true }), 'Delete main from remote backup?');
+    await confirmation.getByRole('button', { name: 'Delete branch' }).click();
+    await gitError.getByText(/“main” is the default branch on “backup”/).waitFor();
+    await gitError.getByRole('button', { name: 'Close' }).click();
+    assert.equal(git(backup, 'rev-parse', 'refs/heads/main'), remoteHead);
+
     await requestDeletion();
     await confirmation.getByRole('button', { name: 'Cancel' }).click();
     assert.equal(git(origin, 'rev-parse', 'refs/heads/obsolete'), initial);
