@@ -10,6 +10,7 @@ const titan: Titan = {
   details: (path, id) => ipcRenderer.invoke('repo:details', path, id),
   diff: (path, id, fileIndex) => ipcRenderer.invoke('repo:diff', path, id, fileIndex),
   changes: (path) => ipcRenderer.invoke('repo:changes', path),
+  localLineStats: (path) => ipcRenderer.invoke('repo:local-line-stats', path),
   conflict: (path, file) => ipcRenderer.invoke('repo:conflict', path, file),
   resolveConflict: (path, file, version, resolution) => ipcRenderer.invoke('repo:resolve-conflict', path, file, version, resolution),
   localDiff: (path, group, file) => ipcRenderer.invoke('repo:local-diff', path, group, file),

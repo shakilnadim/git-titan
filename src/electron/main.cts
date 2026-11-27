@@ -4,7 +4,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, createCommit, deleteLocalBranch, deleteRemoteBranch, getConflict, getDetails, getDiff, getLocalChanges, getLocalDiff, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, mergeBranches, openRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import { abortMerge, createCommit, deleteLocalBranch, deleteRemoteBranch, getConflict, getDetails, getDiff, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, mergeBranches, openRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { ChangeGroup, CommitDetails, ConflictResolution, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
@@ -186,6 +186,11 @@ app.whenReady().then(() => {
   ipcMain.handle('repo:changes', (event, path: string) => {
     requireRepository(event, path);
     return getLocalChanges(path);
+  });
+
+  ipcMain.handle('repo:local-line-stats', (event, path: string) => {
+    requireRepository(event, path);
+    return getLocalLineStats(path);
   });
 
   ipcMain.handle('repo:conflict', (event, path: string, file: string) => {

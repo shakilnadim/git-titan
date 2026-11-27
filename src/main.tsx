@@ -2,7 +2,7 @@ import { Activity, useCallback, useEffect, useId, useMemo, useRef, useState, typ
 import { createRoot } from 'react-dom/client';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
 import { laneWidth, layoutGraph, rowHeight, type GraphRow } from './graph';
-import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, PullRequestSource, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
+import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, LocalLineStats, PullRequestSource, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
 import './style.css';
 
 const colors = ['#96d8a2', '#87b8f5', '#d4a4fa', '#efb479', '#70cecb', '#ec91a8'];
@@ -214,7 +214,7 @@ function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, 
   </details>;
 }
 
-function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setActionForm, onSelect, onSelectStash, onStashListChanged, onBranchChanged, onMergeChanged, stashControls, onError }: {
+function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setActionForm, onSelect, onSelectStash, onStashListChanged, onBranchChanged, onMergeChanged, onBranchFeedback, stashControls, onError }: {
   repo: Repository;
   selected: string;
   stashes?: StashEntry[];
@@ -226,6 +226,7 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
   onStashListChanged: (entries: StashEntry[]) => void;
   onBranchChanged: (repo: Repository, switched: boolean) => void;
   onMergeChanged: (repo: Repository | undefined, failed: boolean) => Promise<boolean>;
+  onBranchFeedback: (notice?: SuccessNotice) => void;
   stashControls: StashControls;
   onError: (error: string) => void;
 }) {
@@ -233,7 +234,6 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
   const branchName = form?.name ?? '';
   const [busy, setBusy] = useState(false);
   const [merge, setMerge] = useState<BranchMerge>();
-  const [branchFeedback, setBranchFeedback] = useState<SuccessNotice>();
   const [branchToDelete, setBranchToDelete] = useState<BranchDeletion>();
   const [dropTarget, setDropTarget] = useState<string>();
   const dragSource = useRef<string | null>(null);
@@ -257,7 +257,7 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
 
   async function confirmDeleteBranch(deletion: BranchDeletion) {
     setBranchToDelete(undefined);
-    setBranchFeedback(undefined);
+    onBranchFeedback();
     setBusy(true);
     try {
       const result = deletion.kind === 'remote' ? await window.titan.deleteRemoteBranch(repo.path, deletion.target)
@@ -268,7 +268,7 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
       }
       if ('repo' in result) {
         onBranchChanged(result.repo, false);
-        setBranchFeedback(successNotice(`Deleted ${deletion.kind === 'remote' ? deletion.target.trackingName : deletion.name}.`));
+        onBranchFeedback(successNotice(`Deleted ${deletion.kind === 'remote' ? deletion.target.trackingName : deletion.name}.`));
       } else {
         onError(`Branch deleted. Reopen the repository to refresh its references.\n${result.refreshError}`);
       }
@@ -323,7 +323,7 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
 
   async function confirmMerge(pending: BranchMerge, squash = false) {
     setMerge(undefined);
-    setBranchFeedback(undefined);
+    onBranchFeedback();
     setBusy(true);
     try {
       const { source, destination, currentBranch } = pending;
@@ -331,7 +331,7 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
       const conflicted = await onMergeChanged('repo' in result ? result.repo : undefined, Boolean(result.error));
       if (result.error) onError(conflicted ? 'This merge has conflicts. Open the conflicted files in Local Changes to resolve them.' : result.error);
       else if ('refreshError' in result) onError(`Merge finished. Reopen the repository to refresh its history.\n${result.refreshError}`);
-      else setBranchFeedback(successNotice(squash ? `Finished squash merge from ${source}.` : `Finished merging ${source} into ${destination}.`));
+      else onBranchFeedback(successNotice(squash ? `Finished squash merge from ${source}.` : `Finished merging ${source} into ${destination}.`));
     } catch (reason) {
       onError(message(reason));
     } finally {
@@ -361,7 +361,6 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
         : branchToDelete.force ? <><strong>{branchToDelete.name}</strong> is not fully merged. Force deleting it can make unmerged commits harder to recover.</>
           : <>Delete the local branch <strong>{branchToDelete.name}</strong>?</>}
     </Popup>}
-    {branchFeedback && <SuccessMessage notice={branchFeedback} className="stash-feedback" onDismiss={() => setBranchFeedback(undefined)} />}
     {form && <form className="branch-form" onSubmit={(event) => { event.preventDefault(); submitBranch(); }}>
       <label>{form.mode === 'rename' ? 'New branch name' : 'Branch name'}
         <input key={form.mode} type="text" autoFocus required value={branchName} disabled={busy}
@@ -436,11 +435,12 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
   </aside>;
 }
 
-function History({ repo, stashes, selected, hasLocalChanges, covered, pullSources, loadingSources, onLoadSources, onSelect, onSelectStash, onStashMenu }: {
+function History({ repo, stashes, selected, localFiles, lineStats, covered, pullSources, loadingSources, onLoadSources, onSelect, onSelectStash, onStashMenu }: {
   repo: Repository;
   stashes?: StashEntry[];
   selected: HistorySelection;
-  hasLocalChanges: boolean;
+  localFiles?: number;
+  lineStats?: LocalLineStats;
   covered: boolean;
   pullSources: ReadonlyMap<string, PullRequestSource>;
   loadingSources: boolean;
@@ -450,6 +450,7 @@ function History({ repo, stashes, selected, hasLocalChanges, covered, pullSource
   onStashMenu: (event: MouseEvent, entry: StashEntry) => void;
 }) {
   const graph = useMemo(() => layoutGraph(repo.commits, (id) => pullSources.get(id)?.sourceCommitId), [repo.commits, pullSources]);
+  const changeSummary = useId();
   const selectedStash = selected && typeof selected === 'object' ? selected : undefined;
   const columnStyle = { minWidth: graph.width + 314 };
   const badges = useMemo(() => {
@@ -484,9 +485,19 @@ function History({ repo, stashes, selected, hasLocalChanges, covered, pullSource
     </div>
     <div className="history-scroll">
         <div className="columns" style={columnStyle}><span style={{ width: graph.width }}>Graph</span><span>Commit</span><span>Author</span><span>Date</span><span>SHA</span></div>
-        {hasLocalChanges && <button type="button" className="graph-work-row columns" style={columnStyle} aria-pressed={selected === null} onClick={() => onSelect(null)}>
+        {localFiles !== undefined && <button type="button" className="graph-work-row columns" style={columnStyle}
+          aria-label="Local Changes" aria-describedby={changeSummary} aria-pressed={selected === null} onClick={() => onSelect(null)}>
           <span className="graph-entry-icon" style={{ width: graph.width }} aria-hidden="true"><span className="local-node" /></span>
-          <span className="truncate">Local Changes</span><span /><span /><span />
+          <span className="commit-summary">
+            <span className="truncate">Local Changes</span>
+            <span id={changeSummary} className="graph-changes-summary" title="Net line changes, including untracked text files.">
+              <span>{localFiles} {localFiles === 1 ? 'file' : 'files'}</span>
+              {lineStats && <>
+                <span className="lines-added" title="Lines added">+{lineStats.added}</span>
+                <span className="lines-removed" title="Lines removed">−{lineStats.removed}</span>
+              </>}
+            </span>
+          </span><span /><span /><span />
         </button>}
         {stashes?.map((entry) => <button type="button" key={`${entry.selector}:${entry.id}`} data-stash-selector={entry.selector}
           className="graph-work-row stash-row columns" style={columnStyle} aria-pressed={sameStash(selectedStash, entry)}
@@ -886,12 +897,13 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
   </aside>;
 }
 
-function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate }: {
+function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate, onBranchFeedback }: {
   repo: Repository;
   syncing?: RemoteAction;
   onPull: () => void;
   onPush: () => void;
   onRepositoryUpdate: (repo: Repository) => void;
+  onBranchFeedback: (notice?: SuccessNotice) => void;
 }) {
   const [selected, setSelected] = useState<HistorySelection>(() => repo.commits.find(({ id }) => id === repo.head)?.id ?? repo.commits[0]?.id ?? '');
   const [file, setFile] = useState<FileSelection>();
@@ -900,6 +912,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   const [stashFeedback, setStashFeedback] = useState<SuccessNotice>();
   const [stashToRemove, setStashToRemove] = useState<StashEntry>();
   const [changes, setChanges] = useState<LocalChanges>();
+  const [lineStats, setLineStats] = useState<LocalLineStats>();
   const [changesError, setChangesError] = useState('');
   const [sidebarError, setSidebarError] = useState('');
   const [actionForm, setActionForm] = useState<RepositoryForm>();
@@ -912,6 +925,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   const [abortFeedback, setAbortFeedback] = useState<SuccessNotice>();
   const workspace = useRef<HTMLDivElement>(null);
   const statusRequest = useRef<Promise<LocalChanges | undefined> | undefined>(undefined);
+  const lineStatsRequest = useRef<Promise<LocalLineStats | undefined> | undefined>(undefined);
   const commit = repo.commits.find(({ id }) => id === selected);
   const stash = selected && typeof selected === 'object' ? selected : undefined;
   const destination = repo.upstream ? `${repo.upstream.remote}/${repo.upstream.ref.slice('refs/heads/'.length)}` : undefined;
@@ -920,7 +934,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   const conflicts = changes?.unstaged.filter(({ status }) => status === 'U') ?? [];
   const mergeToAbort = changes?.mergeHead ? { expected: changes.mergeHead, squash: false }
     : changes?.squashSource ? { expected: changes.squashSource, squash: true } : undefined;
-  const hasLocalChanges = Boolean(changes?.staged.length || changes?.unstaged.length || mergeToAbort);
+  const localFiles = useMemo(() => changes ? new Set([...changes.staged, ...changes.unstaged].map(({ path }) => path)).size : 0, [changes]);
   const isConflict = Boolean(file && 'group' in file && file.group === 'unstaged' && conflicts.some((conflict) => conflict.path === file.path));
 
   const refreshChanges = useCallback((force = false) => {
@@ -953,6 +967,21 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
       window.clearInterval(timer);
     };
   }, [repo.branch, repo.head, refreshChanges]);
+
+  useEffect(() => {
+    if (!localFiles) {
+      setLineStats(undefined);
+      return;
+    }
+    let active = true;
+    if (!lineStatsRequest.current) {
+      lineStatsRequest.current = window.titan.localLineStats(repo.path).catch(() => undefined).finally(() => {
+        lineStatsRequest.current = undefined;
+      });
+    }
+    lineStatsRequest.current.then((stats) => { if (active) setLineStats(stats); });
+    return () => { active = false; };
+  }, [changes, localFiles, repo.path]);
 
   const stashListChanged = useCallback((entries: StashEntry[], removed?: Pick<StashEntry, 'id' | 'selector'>) => {
     setStashes(entries);
@@ -1142,9 +1171,9 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
     <div className="workspace" ref={workspace}>
       <Sidebar repo={repo} selected={commit?.id ?? ''} stashes={stashes} selectedStash={stash} actionForm={actionForm} setActionForm={setActionForm}
         onSelect={selectRef} onSelectStash={selectStash} onStashListChanged={stashListChanged} onBranchChanged={branchChanged}
-        onMergeChanged={mergeChanged} onError={setSidebarError}
+        onMergeChanged={mergeChanged} onBranchFeedback={onBranchFeedback} onError={setSidebarError}
         stashControls={{ busy: stashBusy || Boolean(syncing), run: runStash, remove: setStashToRemove, menu: openStashMenu }} />
-      <History repo={repo} stashes={stashes} selected={selected} hasLocalChanges={hasLocalChanges}
+      <History repo={repo} stashes={stashes} selected={selected} localFiles={localFiles || mergeToAbort ? localFiles : undefined} lineStats={lineStats}
         pullSources={pullSources} loadingSources={loadingSources} onLoadSources={() => void loadPullRequestSources(true)}
         covered={Boolean(file)} onSelect={selectCommit} onSelectStash={selectStash} onStashMenu={openStashMenu} />
       {file && <section className="diff" aria-label={isConflict ? 'Conflict resolver' : 'Diff viewer'}>
@@ -1194,6 +1223,7 @@ function App() {
   const [opening, setOpening] = useState<'local' | 'wsl'>();
   const [error, setError] = useState('');
   const [syncStatus, setSyncStatus] = useState<Record<string, SyncStatus>>({});
+  const [branchNotices, setBranchNotices] = useState<Record<string, SuccessNotice | undefined>>({});
   const [publish, setPublish] = useState<{ path: string; branch: string; remote: string }>();
   const tabList = useRef<HTMLDivElement>(null);
   const active = session?.tabs.find((tab) => tab.path === session.activePath);
@@ -1201,6 +1231,7 @@ function App() {
   const sync = repo ? syncStatus[repo.path] : undefined;
   const syncNotice = sync?.branch === repo?.branch ? sync : undefined;
   const syncFeedback = syncNotice?.feedback;
+  const branchFeedback = repo ? branchNotices[repo.path] : undefined;
   const publishOptions = repo && !repo.upstream && publish?.path === repo.path && publish.branch === repo.branch ? publish : undefined;
 
   useEffect(() => {
@@ -1293,11 +1324,14 @@ function App() {
         <RepositoryOpenButtons opening={opening} onOpen={open} secondary />
       </>}
     </header>
-    {(error || syncNotice?.error || syncFeedback || publishOptions) && <div className="notice-area">
+    {(error || syncNotice?.error || syncFeedback || branchFeedback || publishOptions) && <div className="notice-area">
       {error && <div className="notice error" role="alert">{error}</div>}
       {syncNotice?.error && <div className="notice error" role="alert">{syncNotice.error}</div>}
       {repo && syncFeedback && <SuccessMessage notice={syncFeedback} className="notice status-notice"
         onDismiss={() => dismissSyncNotice(repo.path, syncFeedback)} />}
+      {repo && branchFeedback && <SuccessMessage notice={branchFeedback} className="notice status-notice"
+        onDismiss={() => setBranchNotices((current) => current[repo.path] === branchFeedback
+          ? { ...current, [repo.path]: undefined } : current)} />}
       {repo && publishOptions && <form className="notice publish-form" aria-label="Push to a remote"
         onSubmit={(event) => { event.preventDefault(); void syncRepository(repo, 'push', publishOptions.remote); }}>
         <span className="truncate" title={repo.branch}>Publish <strong>{repo.branch}</strong></span>
@@ -1310,6 +1344,7 @@ function App() {
     </div>}
     {session?.tabs.map((tab) => <Activity key={tab.path} mode={tab.path === session.activePath ? 'visible' : 'hidden'}>
       {'repo' in tab ? <RepositoryWorkspace repo={tab.repo} syncing={syncStatus[tab.path]?.running} onRepositoryUpdate={updateRepository}
+        onBranchFeedback={(notice) => setBranchNotices((current) => ({ ...current, [tab.path]: notice }))}
         onPull={() => void syncRepository(tab.repo, 'pull')} onPush={() => push(tab.repo)} /> : <section className="welcome">
         <div className="welcome-card">
           <h1>Repository unavailable</h1>

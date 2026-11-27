@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:
 import { promisify } from 'node:util';
 import { scanConflictBlocks } from '../conflicts.js';
 import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
-import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
+import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, LocalLineStats, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
 
 const exec = promisify(execFile);
 const historyLimit = 300;
@@ -267,6 +267,43 @@ export async function getLocalDiff(path: string, group: ChangeGroup, filePath: s
     ...options, '--submodule=short', '--ignore-submodules=none', '-M', ...(group === 'staged' ? ['--cached'] : []),
     '--', ...(file.previousPath ? [file.previousPath] : []), file.path,
   ]);
+}
+
+function addNumstat(output: string, totals: LocalLineStats, conflicts: ReadonlySet<string>) {
+  const records = output.split('\0');
+  for (let index = 0; index < records.length; index++) {
+    const entry = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(records[index]);
+    if (!entry) continue;
+    // Git uses two additional NUL-delimited paths for a rename or copy.
+    let name = entry[3];
+    if (!name) {
+      name = records[index + 2];
+      index += 2;
+    }
+    if (conflicts.has(name) || entry[1] === '-') continue;
+    totals.added += Number(entry[1]);
+    totals.removed += Number(entry[2]);
+  }
+}
+
+export async function getLocalLineStats(path: string): Promise<LocalLineStats> {
+  const changes = await getLocalChanges(path);
+  const untracked = changes.unstaged.filter(({ status }) => status === '?');
+  const conflicts = new Set(changes.unstaged.filter(({ status }) => status === 'U').map(({ path }) => path));
+  const totals = { added: 0, removed: 0 };
+  const options = ['--numstat', '-z', '--no-ext-diff', '--no-textconv', '--submodule=short'];
+  if (changes.staged.length || changes.unstaged.some(({ status }) => status !== '?' && status !== 'U')) {
+    const head = await git(path, ['rev-parse', '--verify', '--quiet', 'HEAD'], { onExitOne: 'empty' });
+    const base = head.trim() || (await git(path, ['hash-object', '-t', 'tree', '--stdin'], { input: '' })).trim();
+    addNumstat(await git(path, ['diff', ...options, '--find-renames', base, '--']), totals, conflicts);
+  }
+  // Bound concurrent Git processes when the working tree has many untracked files.
+  for (let start = 0; start < untracked.length; start += 8) {
+    const results = await Promise.all(untracked.slice(start, start + 8).map(({ path: file }) =>
+      git(path, ['diff', '--no-index', ...options, '--', '/dev/null', `./${file}`], { onExitOne: 'diff' })));
+    for (const result of results) addNumstat(result, totals, conflicts);
+  }
+  return totals;
 }
 
 async function findLocalFile(path: string, group: ChangeGroup, filePath: string) {

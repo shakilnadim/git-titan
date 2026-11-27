@@ -52,7 +52,11 @@ test('open, edit and restore a WSL repository tab', { timeout: 60_000 }, async (
     assert.equal(await error.isVisible(), false, await error.allTextContents());
     const picker = await app.evaluate(() => globalThis.wslPickerOptions);
     assert.equal(picker.defaultPath, defaultFolder);
-    await page.getByRole('button', { name: 'Local Changes', exact: true }).click();
+    const localRow = page.getByRole('button', { name: 'Local Changes', exact: true });
+    await localRow.getByText('1 file', { exact: true }).waitFor();
+    await localRow.getByText('+1', { exact: true }).waitFor();
+    await localRow.getByText('−0', { exact: true }).waitFor();
+    await localRow.click();
     const local = page.getByRole('complementary', { name: 'Local changes' });
     await local.getByRole('button', { name: /notes with space\.txt/ }).first().click();
     await page.getByRole('region', { name: 'Diff viewer' }).getByText('+Saved in the Linux filesystem', { exact: true }).waitFor();
@@ -506,7 +510,8 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await chooseBranchAction(unmergedBranch, 'delete-local-branch');
     await deleteBranch.click();
     await forceDelete.click();
-    await references.getByRole('status').filter({ hasText: 'Deleted unmerged-work.' }).waitFor();
+    const topNotices = page.locator('.notice-area');
+    await topNotices.getByRole('status').filter({ hasText: 'Deleted unmerged-work.' }).waitFor();
     await unmergedBranch.waitFor({ state: 'hidden' });
     assert.equal(git('branch', '--list', 'unmerged-work'), '');
 
@@ -516,7 +521,15 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     assert.equal(git('rev-parse', 'refs/heads/topic/archive'), originalHead);
     await chooseBranchAction(archiveBranch, 'delete-local-branch');
     await deleteBranch.click();
-    await references.getByRole('status').filter({ hasText: 'Deleted topic/archive.' }).waitFor();
+    const deletedNotice = topNotices.getByRole('status').filter({ hasText: 'Deleted topic/archive.' });
+    await deletedNotice.waitFor();
+    assert.equal(await references.getByText('Deleted topic/archive.', { exact: true }).count(), 0);
+    assert.equal(await deletedNotice.evaluate((label) => getComputedStyle(label).textAlign), 'center');
+    const textBounds = await deletedNotice.boundingBox();
+    const barBounds = await topNotices.boundingBox();
+    assert.ok(Math.abs((textBounds.x + textBounds.width / 2) - (barBounds.x + barBounds.width / 2)) < 1);
+    await topNotices.getByRole('button', { name: 'Dismiss success message' }).click();
+    await deletedNotice.waitFor({ state: 'hidden' });
     await archiveBranch.waitFor({ state: 'hidden' });
     assert.equal(git('branch', '--list', 'topic/archive'), '');
     assert.equal(git('rev-parse', 'refs/remotes/origin/topic/archive'), originalHead);
@@ -526,13 +539,18 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     const staged = local.getByRole('region', { name: 'Staged files', exact: true });
     const unstaged = local.getByRole('region', { name: 'Unstaged files', exact: true });
     await localRow.waitFor({ state: 'hidden' });
-    const outsideEdit = join(repo, 'outside-edit.txt');
-    writeFileSync(outsideEdit, 'A change made outside Git Titan\n');
+    const plan = join(repo, 'plan.txt');
+    const outsideEdit = join(repo, 'outside-edit.bin');
+    writeFileSync(outsideEdit, Buffer.from([0, 10, 28]));
+    writeFileSync(plan, 'Changed outside Git Titan\n');
     await localRow.waitFor({ timeout: 10_000 });
+    await localRow.getByText('2 files', { exact: true }).waitFor();
+    await localRow.getByText('+1', { exact: true }).waitFor();
+    await localRow.getByText('−1', { exact: true }).waitFor();
     rmSync(outsideEdit);
+    git('restore', '--', 'plan.txt');
     await localRow.waitFor({ state: 'hidden', timeout: 10_000 });
 
-    const plan = join(repo, 'plan.txt');
     writeFileSync(plan, 'First commit\nStaged line\n');
     git('add', 'plan.txt');
     writeFileSync(plan, 'First commit\nStaged line\nUnstaged line\n');
@@ -548,6 +566,9 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await currentBranch('main').waitFor();
     assert.equal(git('branch', '--show-current').trim(), 'main');
     assert.equal(git('status', '--porcelain=v2', '-z'), statusBefore);
+    await localRow.getByText('4 files', { exact: true }).waitFor();
+    await localRow.getByText('+4', { exact: true }).waitFor();
+    await localRow.getByText('−0', { exact: true }).waitFor();
     await localRow.click();
 
     await local.getByRole('button', { name: 'Refresh' }).click();
@@ -826,7 +847,7 @@ test('publish, push, pull and delete branches through local Git remotes', { time
     git(repo, 'fetch', 'origin');
     await requestDeletion();
     await confirmation.getByRole('button', { name: 'Delete branch' }).click();
-    await page.getByRole('status').filter({ hasText: 'Deleted origin/cleanup.' }).waitFor();
+    await page.locator('.notice-area').getByRole('status').filter({ hasText: 'Deleted origin/cleanup.' }).waitFor();
     await remoteBranch.waitFor({ state: 'hidden' });
     assert.equal(git(origin, 'for-each-ref', '--format=%(refname)', 'refs/heads/obsolete'), '');
     assert.equal(git(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/'), '');

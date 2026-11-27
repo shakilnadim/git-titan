@@ -109,6 +109,9 @@ button.reference[data-merge-target] { background: var(--selection); box-shadow: 
 .graph-work-row { height: 38px; border: 0; border-bottom: 1px solid var(--line); background: #182320; color: var(--accent); font-weight: 600; }
 .graph-work-row:hover { background: #26392e; }
 .graph-work-row[aria-pressed='true'] { background: var(--selection); }
+.graph-changes-summary { display: inline-flex; flex: none; gap: 7px; color: var(--muted); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.graph-changes-summary .lines-added { color: #a9e1b6; }
+.graph-changes-summary .lines-removed { color: #f4b2b3; }
 .graph-entry-icon { display: flex; align-items: center; padding-left: 7px; }
 .local-node { width: 10px; height: 10px; margin-left: 3px; border: 1.5px dashed currentColor; border-radius: 50%; }
 .stash-row { color: #e0e7ec; font-weight: 400; }
@@ -131,11 +134,15 @@ div.columns > :first-child { padding-left: 12px; }
 .branch-badge.local { background: #2b4736; color: #c4ebc6; }
 .branch-badge.both { background: #25433e; color: #c0ecda; }
 .branch-badge-icon { position: relative; flex: none; width: 11px; height: 10px; }
-.branch-badge-icon::before, .branch-badge-icon::after { content: ''; position: absolute; }
-.branch-badge-icon::before { inset: 0; border: 1px solid currentColor; border-radius: 2px; }
-.branch-badge-icon.local::before { bottom: 2px; }
+.branch-badge-icon::before, .branch-badge-icon.local::after { content: ''; position: absolute; }
+.branch-badge-icon.local::before { inset: 0 0 2px; border: 1px solid currentColor; border-radius: 2px; }
 .branch-badge-icon.local::after { inset: auto 3px 0; height: 1px; background: currentColor; }
-.branch-badge-icon.remote::after { top: 3px; left: 3px; right: 3px; height: 1px; background: currentColor; box-shadow: 0 3px currentColor; }
+.branch-badge-icon.remote { width: 12px; }
+.branch-badge-icon.remote::before {
+  inset: 0;
+  background: currentColor;
+  clip-path: path('M3 9C1.6 9 .5 8 .5 6.6S1.6 4.2 3 4.2C3.4 2.6 4.5 1.4 6.2 1.4S9.1 2.6 9.4 4.2C10.7 4.4 11.5 5.3 11.5 6.6S10.5 9 9 9Z');
+}
 .ref-label.tag { background: #493b2d; color: #eccc9f; }
 .ref-label.source-label { max-width: 180px; color: #e2cef9; background: #403152; }
 .history-heading, .graph-source-key { display: inline-flex; align-items: center; gap: 8px; }
@@ -189,8 +196,9 @@ div.columns > :first-child { padding-left: 12px; }
 .close-icon::after { transform: rotate(-45deg); }
 .close-icon:hover { background: #29343e; color: #e0e7ec; }
 .close-diff { width: 28px; height: 28px; }
-.success-message { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-.success-close { width: 24px; height: 24px; }
+.success-message { display: grid; grid-template-columns: 24px minmax(0, 1fr) 24px; align-items: center; gap: 8px; }
+.success-message > span { grid-column: 2; text-align: center; overflow-wrap: anywhere; }
+.success-close { grid-column: 3; width: 24px; height: 24px; }
 .patch { margin: 0; padding-block: 8px; overflow: auto; flex: 1; background: #11161a; color: #a9b7c3; font-size: 11px; line-height: 1.62; }
 .patch code { display: block; min-width: max-content; }
 .patch span { display: block; padding-inline: 9px; }
