@@ -6,6 +6,134 @@ const { delimiter, join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { _electron } = require('playwright');
 
+test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-conflicts-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const write = (file, contents) => writeFileSync(join(repo, file), `${contents}\n`);
+  const commit = (title) => {
+    git('add', '-A');
+    git('commit', '-m', title);
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-b', 'main');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'commit.gpgsign', 'false');
+  for (const name of ['both.txt', 'manual.txt', 'remove.txt']) write(name, 'Base content');
+  commit('Common ancestor');
+  git('switch', '-c', 'feature');
+  write('both.txt', 'Incoming content');
+  write('manual.txt', 'Incoming edit');
+  git('rm', 'remove.txt');
+  const incoming = commit('Feature changes');
+  git('switch', '-c', 'abort-example');
+  write('manual.txt', 'Changes to abort');
+  const abortExample = commit('Change the manual file again');
+  git('switch', 'main');
+  for (const name of ['both.txt', 'manual.txt', 'remove.txt']) write(name, 'Current content');
+  const current = commit('Main changes');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository' }).click();
+    const references = page.getByRole('complementary', { name: 'Repository references' });
+    const branch = (name) => references.getByRole('button', { name, exact: true });
+    const merge = page.getByRole('dialog', { name: 'Merge branches' });
+    const popup = page.getByRole('alertdialog', { name: 'Git error' });
+    await branch('feature').dragTo(branch('main'));
+    await merge.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(git('rev-parse', 'HEAD'), current);
+    await branch('feature').dragTo(branch('main'));
+    await merge.getByRole('button', { name: 'Merge', exact: true }).click();
+    await popup.getByText(/This merge has conflicts/).waitFor();
+    await popup.getByRole('button', { name: 'Close' }).click();
+
+    const local = page.getByRole('complementary', { name: 'Local changes' });
+    const files = local.getByRole('region', { name: 'Conflicted files' });
+    const resolver = page.getByRole('region', { name: 'Conflict resolver' });
+    const indicator = (name) => page.getByRole('button', { name, exact: true });
+    await files.getByRole('button', { name: 'Resolve both.txt' }).waitFor();
+    assert.equal(await local.getByRole('button', { name: 'Stage All', exact: true }).isDisabled(), true);
+    await branch('feature').click();
+    await indicator('3 merge conflicts').click();
+    await resolver.getByRole('region', { name: 'Current version' }).getByText('Current content', { exact: true }).waitFor();
+    await resolver.getByRole('region', { name: 'Incoming version' }).getByText('Incoming content', { exact: true }).waitFor();
+    await resolver.getByRole('button', { name: 'Use incoming version' }).click();
+    await indicator('2 merge conflicts').waitFor();
+    assert.equal(git('show', ':both.txt'), 'Incoming content');
+    assert.equal(readFileSync(join(repo, 'both.txt'), 'utf8'), 'Incoming content\n');
+
+    const resolvedFile = resolver.getByRole('textbox', { name: 'Resolved file' });
+    await resolvedFile.waitFor();
+    assert.match(await resolvedFile.inputValue(), /<<<<<<< HEAD/);
+    await resolver.getByRole('button', { name: 'Stage external edits' }).click();
+    await popup.getByText(/Remove the conflict markers/).waitFor();
+    await popup.getByRole('button', { name: 'Close' }).click();
+    await resolvedFile.fill('Current and incoming combined\n');
+    await resolver.getByRole('button', { name: 'Save and stage resolution' }).click();
+    await indicator('1 merge conflict').waitFor();
+    assert.equal(git('show', ':manual.txt'), 'Current and incoming combined');
+
+    await resolver.getByRole('button', { name: 'Accept incoming deletion' }).click();
+    await indicator('Merge ready to commit').waitFor();
+    assert.equal(git('ls-files', 'remove.txt'), '');
+    await local.getByRole('textbox', { name: 'Commit title' }).fill('Merge feature');
+    await local.getByRole('button', { name: 'Commit merge', exact: true }).click();
+    await indicator('Merge ready to commit').waitFor({ state: 'hidden' });
+    assert.equal(git('show', '-s', '--format=%P', 'HEAD'), `${current} ${incoming}`);
+    assert.equal(git('status', '--porcelain'), '');
+
+    const beforeAbort = git('rev-parse', 'HEAD');
+    write('scratch.txt', 'Keep this untracked file');
+    await branch('abort-example').dragTo(branch('main'));
+    await merge.getByRole('button', { name: 'Merge', exact: true }).click();
+    await popup.getByText(/This merge has conflicts/).waitFor();
+    await popup.getByRole('button', { name: 'Close' }).click();
+    const abort = page.getByRole('dialog', { name: 'Abort merge?' });
+    await indicator('Abort merge').click();
+    await abort.getByText(/Conflict resolutions and edits/).waitFor();
+    await abort.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(git('rev-parse', 'MERGE_HEAD'), abortExample);
+
+    await indicator('1 merge conflict').click();
+    await resolver.getByRole('button', { name: 'Use incoming version' }).click();
+    await indicator('Merge ready to commit').waitFor();
+    assert.equal(git('show', ':manual.txt'), 'Changes to abort');
+    await indicator('Abort merge').click();
+    await abort.getByRole('button', { name: 'Abort merge', exact: true }).click();
+    const abortedNotice = page.getByText('Merge aborted.', { exact: true });
+    await abortedNotice.or(popup).waitFor();
+    assert.equal(await popup.isVisible(), false, await popup.allTextContents());
+    await indicator('Abort merge').waitFor({ state: 'hidden' });
+    assert.equal(git('rev-parse', 'HEAD'), beforeAbort);
+    assert.equal(git('show', ':manual.txt'), 'Current and incoming combined');
+    assert.equal(readFileSync(join(repo, 'manual.txt'), 'utf8'), 'Current and incoming combined\n');
+    assert.equal(git('status', '--porcelain'), '?? scratch.txt');
+
+    await branch('abort-example').dragTo(branch('main'));
+    await merge.getByRole('button', { name: 'Merge', exact: true }).click();
+    await popup.getByText(/This merge has conflicts/).waitFor();
+    await popup.getByRole('button', { name: 'Close' }).click();
+    await indicator('Abort merge').click();
+    await abort.getByRole('button', { name: 'Abort merge', exact: true }).click();
+    await abortedNotice.or(popup).waitFor();
+    assert.equal(await popup.isVisible(), false, await popup.allTextContents());
+    await indicator('1 merge conflict').waitFor({ state: 'hidden' });
+    assert.equal(git('rev-parse', 'HEAD'), beforeAbort);
+    assert.equal(git('status', '--porcelain'), '?? scratch.txt');
+  } finally {
+    await app.close();
+  }
+});
+
 test('browse, stage and commit local changes in the desktop app', { timeout: 60_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
@@ -454,7 +582,7 @@ test('publish, push and fast-forward pull through local Git remotes', { timeout:
   }
 });
 
-test('save, apply and pop stashes from References', { timeout: 60_000 }, async (t) => {
+test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-stash-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const repo = join(fixture, 'worktree');
@@ -491,7 +619,11 @@ test('save, apply and pop stashes from References', { timeout: 60_000 }, async (
     await open.click();
     const history = page.getByRole('region', { name: 'Commit history' });
     const local = page.getByRole('complementary', { name: 'Local changes' });
-    const stash = page.getByRole('group', { name: 'Repository actions' }).getByRole('button', { name: 'Stash', exact: true });
+    const actions = page.getByRole('group', { name: 'Repository actions' });
+    const stash = actions.getByRole('button', { name: 'Stash', exact: true });
+    const applyStash = actions.getByRole('button', { name: 'Apply stash', exact: true });
+    const popStash = actions.getByRole('button', { name: 'Pop stash', exact: true });
+    const removeStash = actions.getByRole('button', { name: 'Remove stash', exact: true });
     const stashSection = page.locator('.stash-section');
     const stashDetails = page.getByRole('complementary', { name: 'Stash details' });
     const diff = page.getByRole('region', { name: 'Diff viewer' });
@@ -522,6 +654,8 @@ test('save, apply and pop stashes from References', { timeout: 60_000 }, async (
     await sidebarStash.click();
     assert.equal(await graphStash.getAttribute('aria-pressed'), 'true');
     assert.equal(await sidebarStash.getAttribute('aria-pressed'), 'true');
+    await applyStash.waitFor();
+    await popStash.waitFor();
     const stashBounds = await graphStash.boundingBox();
     assert.ok(headers.y + headers.height < stashBounds.y);
 
@@ -536,13 +670,17 @@ test('save, apply and pop stashes from References', { timeout: 60_000 }, async (
     await diff.getByText('+Untracked edit', { exact: true }).waitFor();
     await closeDiff.click();
     await history.getByRole('button', { name: /Stash test base/ }).click();
+    await applyStash.waitFor({ state: 'hidden' });
+    await popStash.waitFor({ state: 'hidden' });
     await graphStash.click();
     assert.equal(await sidebarStash.getAttribute('aria-pressed'), 'true');
 
     await open.click();
     await open.waitFor();
     assert.equal(await history.locator('.commit-row').count(), 1);
-    await page.getByRole('button', { name: 'Apply stash@{0}' }).click();
+    await sidebarStash.click();
+    await stashSection.locator('summary').click();
+    await applyStash.click();
     await notify('Stash applied.').waitFor();
     assert.equal(git('status', '--porcelain=v2', '-z'), originalStatus);
     assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
@@ -556,8 +694,9 @@ test('save, apply and pop stashes from References', { timeout: 60_000 }, async (
     await notify('Changes stashed.').waitFor();
     assert.equal(git('status', '--porcelain'), '?? untracked.txt\n');
     await history.getByRole('button', { name: /Save tracked files/ }).click();
-    await page.getByRole('button', { name: 'Pop stash@{0}' }).click();
+    await popStash.click();
     await notify('Stash popped.').waitFor();
+    await popStash.waitFor({ state: 'hidden' });
     assert.equal(await localRow.getAttribute('aria-pressed'), 'true');
     assert.equal(git('status', '--porcelain=v2', '-z'), originalStatus);
     assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
@@ -568,6 +707,36 @@ test('save, apply and pop stashes from References', { timeout: 60_000 }, async (
     await dialog.getByRole('button', { name: 'Close' }).click();
     assert.equal(await stashSection.getByRole('alert').count(), 0);
     assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
+
+    const beforeRemoval = git('status', '--porcelain=v2', '-z');
+    const confirmRemove = page.getByRole('dialog', { name: 'Remove stash?' });
+    await graphStash.click();
+    await removeStash.click();
+    await confirmRemove.getByText(/stash@\{0\} · On main: Save everything/).waitFor();
+    await confirmRemove.getByRole('button', { name: 'Cancel' }).click();
+    await stashSection.getByRole('button', { name: 'Remove stash@{0}', exact: true }).click();
+    await confirmRemove.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
+
+    for (const entry of [sidebarStash, graphStash]) {
+      await app.evaluate(({ Menu }) => {
+        const popup = Menu.prototype.popup;
+        Menu.prototype.popup = function () {
+          Menu.prototype.popup = popup;
+          this.getMenuItemById('remove-stash').click();
+        };
+      });
+      await entry.click({ button: 'right' });
+      await confirmRemove.getByText(/Save everything/).waitFor();
+      if (entry === sidebarStash) await confirmRemove.getByRole('button', { name: 'Cancel' }).click();
+    }
+    await confirmRemove.getByRole('button', { name: 'Remove stash', exact: true }).click();
+    await notify('Stash removed.').waitFor();
+    await graphStash.waitFor({ state: 'hidden' });
+    await sidebarStash.waitFor({ state: 'hidden' });
+    await removeStash.waitFor({ state: 'hidden' });
+    assert.equal(git('stash', 'list'), '');
+    assert.equal(git('status', '--porcelain=v2', '-z'), beforeRemoval);
   } finally {
     await app.close();
   }

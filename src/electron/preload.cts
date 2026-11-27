@@ -9,6 +9,8 @@ const titan: Titan = {
   details: (path, id) => ipcRenderer.invoke('repo:details', path, id),
   diff: (path, id, fileIndex) => ipcRenderer.invoke('repo:diff', path, id, fileIndex),
   changes: (path) => ipcRenderer.invoke('repo:changes', path),
+  conflict: (path, file) => ipcRenderer.invoke('repo:conflict', path, file),
+  resolveConflict: (path, file, version, resolution) => ipcRenderer.invoke('repo:resolve-conflict', path, file, version, resolution),
   localDiff: (path, group, file) => ipcRenderer.invoke('repo:local-diff', path, group, file),
   setStaged: (path, group, file) => ipcRenderer.invoke('repo:set-staged', path, group, file),
   stageAll: (path) => ipcRenderer.invoke('repo:stage-all', path),
@@ -23,8 +25,16 @@ const titan: Titan = {
     return () => { ipcRenderer.off('repo:rename-requested', handle); };
   },
   renameBranch: (path, branch, newName) => ipcRenderer.invoke('repo:rename-branch', path, branch, newName),
+  mergeBranches: (path, source, destination, expectedBranch) => ipcRenderer.invoke('repo:merge-branches', path, source, destination, expectedBranch),
+  abortMerge: (path, mergeHead) => ipcRenderer.invoke('repo:abort-merge', path, mergeHead),
   syncBranch: (path, action, branch, remote) => ipcRenderer.invoke('repo:sync-branch', path, action, branch, remote),
   stashes: (path) => ipcRenderer.invoke('repo:stashes', path),
+  stashMenu: (path, selector, id) => ipcRenderer.invoke('repo:stash-menu', path, selector, id),
+  onRemoveStash: (listener) => {
+    const handle = (_event: unknown, path: string, selector: string, id: string) => listener(path, selector, id);
+    ipcRenderer.on('repo:remove-stash-requested', handle);
+    return () => { ipcRenderer.off('repo:remove-stash-requested', handle); };
+  },
   stash: (path, action) => ipcRenderer.invoke('repo:stash', path, action),
   stashDetails: (path, id) => ipcRenderer.invoke('repo:stash-details', path, id),
   stashDiff: (path, id, group, index) => ipcRenderer.invoke('repo:stash-diff', path, id, group, index),

@@ -59,7 +59,7 @@ code, pre { font-family: var(--mono); }
 .error-popup::backdrop { background: rgb(0 0 0 / 60%); }
 .error-popup h2 { margin: 0; padding: 15px 18px; border-bottom: 1px solid var(--line); font-size: 16px; }
 .error-popup p { margin: 0; padding: 15px 18px; max-height: 55vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
-.error-popup footer { display: flex; justify-content: flex-end; padding: 0 18px 15px; }
+.error-popup footer { display: flex; justify-content: flex-end; gap: 8px; padding: 0 18px 15px; }
 .status-notice { color: var(--accent); background: var(--selection); }
 .publish-form, .publish-form label { display: flex; align-items: center; gap: 10px; }
 .publish-form { background: var(--panel); border-bottom: 1px solid var(--line); }
@@ -96,6 +96,7 @@ code, pre { font-family: var(--mono); }
 .reference { padding: 7px 8px 7px 13px; border-radius: 4px; }
 button.reference:hover:not(:disabled), .file:hover { background: #222b33; }
 .reference[aria-current], .file[aria-pressed='true'] { background: var(--selection); }
+button.reference[data-merge-target] { background: var(--selection); box-shadow: inset 0 0 0 1px var(--accent); }
 .ref-icon { color: #9eb6fa; flex: none; }
 .ref-icon.branch { color: #a7dcb0; }
 .ref-icon.tag { color: #e3be88; }
@@ -181,6 +182,20 @@ div.columns > :first-child { padding-left: 12px; }
 .patch .addition { color: #b3e5b7; background: #1c342a; }
 .patch .deletion { color: #f4b2b3; background: #392529; }
 .patch .hunk { color: #bbd2fb; background: #222f47; }
+.conflict-indicator { padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--selection); color: var(--accent); font-size: 12px; }
+.conflict-indicator.unresolved, .conflict-heading, .conflict-heading > span { color: #ffd38b; background: #362b20; }
+.action-button.abort-merge, .open-button.danger-button { color: #ffc3c5; background: #3d282d; border-color: #684149; white-space: nowrap; }
+.merge-abort-feedback { color: var(--accent); }
+.conflict-file .file-status, .conflict-file .staging-button, .diff-heading .conflict-label { color: #ffd38b; }
+.conflict-resolver { min-height: 0; overflow: auto; display: flex; flex: 1; flex-direction: column; gap: 10px; padding: 12px; }
+.conflict-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.conflict-sides section { overflow: hidden; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); }
+.conflict-sides header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); }
+.conflict-sides h3 { margin: 0; font-size: 13px; }
+.conflict-sides pre { min-height: 54px; max-height: 26vh; overflow: auto; margin: 0; padding: 8px; font: 12px/1.5 var(--mono); }
+.conflict-edit, .conflict-edit label { display: grid; gap: 8px; }
+.conflict-edit textarea { width: 100%; resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: inherit; font: 12px/1.5 var(--mono); }
+.conflict-working { display: flex; justify-content: flex-end; }
 .panel-note { padding: 13px; color: var(--muted); margin: 0; }
 .panel-note.error { color: #ffa6a9; }
 

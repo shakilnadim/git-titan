@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
-import { basename } from 'node:path';
+import { chmod, lstat, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
-import type { ChangedFile, ChangeGroup, Commit, CommitDetails, LocalChanges, Ref, RemoteAction, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
+import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, Ref, RemoteAction, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
 
 const exec = promisify(execFile);
 const historyLimit = 300;
@@ -125,10 +126,17 @@ function filePatch(path: string, revisions: string[], file: ChangedFile) {
   ]);
 }
 
+async function currentMergeHead(path: string) {
+  return (await git(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], { onExitOne: 'empty' })).trim();
+}
+
 export async function getLocalChanges(path: string): Promise<LocalChanges> {
-  const output = await git(path, ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignore-submodules=none', '--renames']);
+  const [output, mergeHead] = await Promise.all([
+    git(path, ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignore-submodules=none', '--renames']),
+    currentMergeHead(path),
+  ]);
   const records = output.split('\0');
-  const changes: LocalChanges = { staged: [], unstaged: [] };
+  const changes: LocalChanges = { staged: [], unstaged: [], mergeHead: mergeHead || undefined };
 
   for (let index = 0; index < records.length - 1; index++) {
     const record = records[index];
@@ -169,8 +177,105 @@ async function findLocalFile(path: string, group: ChangeGroup, filePath: string)
   return file;
 }
 
+const conflictTextLimit = 200_000;
+type ConflictEntry = { mode: string; id: string; stage: string };
+
+async function conflictEntries(path: string, file: string) {
+  if (typeof file !== 'string' || !file || file.includes('\0')) throw new Error('Choose an unmerged file.');
+  const records = (await git(path, ['ls-files', '--unmerged', '-z', '--', file])).split('\0')
+    .filter((record) => record && record.slice(record.indexOf('\t') + 1) === file);
+  if (!records.length) throw new Error('This file is no longer conflicted. Refresh Local Changes.');
+  return {
+    version: records.join('\0'),
+    entries: records.map((record): ConflictEntry => {
+      const [mode, id, stage] = record.slice(0, record.indexOf('\t')).split(' ');
+      return { mode, id, stage };
+    }),
+  };
+}
+
+async function workingConflictText(path: string, file: string) {
+  const root = await realpath(path);
+  const worktree = join(root, file);
+  const parent = await realpath(dirname(worktree)).catch(() => undefined);
+  if (!parent) return;
+  const inside = relative(root, parent);
+  if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return;
+  const target = join(parent, basename(worktree));
+  const info = await lstat(target).catch(() => undefined);
+  if (!info?.isFile() || info.size > conflictTextLimit) return;
+  const text = await readFile(target, 'utf8');
+  if (Buffer.byteLength(text) > conflictTextLimit || /[\0\uFFFD]/.test(text)) return;
+  return { target, text, mode: info.mode };
+}
+
+export async function getConflict(path: string, file: string): Promise<ConflictDetails> {
+  const { version, entries } = await conflictEntries(path, file);
+  async function preview(stage: string) {
+    const entry = entries.find((item) => item.stage === stage);
+    if (!entry) return;
+    if (!entry.mode.startsWith('100') || Number(await git(path, ['cat-file', '-s', entry.id])) > conflictTextLimit) return { id: entry.id };
+    const text = await git(path, ['cat-file', 'blob', entry.id]);
+    return { id: entry.id, text: /[\0\uFFFD]/.test(text) ? undefined : text };
+  }
+  const [current, incoming, working] = await Promise.all([preview('2'), preview('3'), workingConflictText(path, file)]);
+  return { version, current, incoming, workingText: working?.text };
+}
+
+export async function resolveConflict(path: string, file: string, version: string, resolution: ConflictResolution) {
+  const conflict = await conflictEntries(path, file);
+  if (version !== conflict.version) throw new Error('The conflict changed. Reopen the file before resolving it.');
+  if (!resolution || !['current', 'incoming', 'working', 'edit'].includes(resolution.kind)) throw new Error('Choose a conflict resolution.');
+  const options = { timeout: 120_000 };
+  if (resolution.kind === 'current' || resolution.kind === 'incoming') {
+    const stage = resolution.kind === 'current' ? '2' : '3';
+    const entry = conflict.entries.find((item) => item.stage === stage);
+    if (!entry) {
+      await git(path, ['rm', '--force', '--', file], options);
+    } else {
+      if (entry.mode !== '160000') await git(path, ['checkout-index', '--force', `--stage=${stage}`, '--', file], options);
+      await git(path, ['update-index', '--cacheinfo', `${entry.mode},${entry.id},${file}`], options);
+    }
+    return;
+  }
+
+  const working = await workingConflictText(path, file);
+  let text = working?.text;
+  if (resolution.kind === 'edit') {
+    if (!working || working.text !== resolution.original) throw new Error('The working file changed. Reopen it before saving.');
+    if (typeof resolution.text !== 'string' || Buffer.byteLength(resolution.text) > conflictTextLimit || resolution.text.includes('\0')) {
+      throw new Error('Enter a UTF-8 resolution under 200 KB.');
+    }
+    const lf = resolution.text.replace(/\r\n/g, '\n');
+    text = working.text.includes('\r\n') && !/(^|[^\r])\n/.test(working.text) ? lf.replace(/\n/g, '\r\n') : lf;
+  }
+  if (text !== undefined) {
+    const [, , size] = (await git(path, ['check-attr', '-z', 'conflict-marker-size', '--', file])).split('\0');
+    const markerSize = /^[1-9]\d{0,2}$/.test(size) ? Number(size) : 7;
+    if (new RegExp(`^(?:<{${markerSize}}|>{${markerSize}})(?: |\\r?$)`, 'm').test(text)) {
+      throw new Error('Remove the conflict markers before staging the resolution.');
+    }
+  }
+  if (resolution.kind === 'edit' && working && text !== undefined) {
+    const temporary = await mkdtemp(join(dirname(working.target), '.git-titan-'));
+    const replacement = join(temporary, 'resolution');
+    try {
+      await writeFile(replacement, text, 'utf8');
+      await chmod(replacement, working.mode & 0o777);
+      const latest = await workingConflictText(path, file);
+      if (latest?.target !== working.target || latest.text !== resolution.original) throw new Error('The working file changed. Reopen it before saving.');
+      await rename(replacement, working.target);
+    } finally {
+      await rm(replacement, { force: true });
+      await rmdir(temporary);
+    }
+  }
+  await git(path, ['add', '--all', '--', file], options);
+}
+
 export async function setStaged(path: string, group: ChangeGroup, filePath: string) {
   const file = await findLocalFile(path, group, filePath);
+  if (file.status === 'U') throw new Error('Open the conflict resolver to stage this file.');
   const paths = stagingPaths(file);
   // A path-limited reset works on an unborn branch and changes only the index.
   const command = group === 'staged' ? ['reset', '--quiet'] : ['add', file.status === 'D' ? '--update' : '--all'];
@@ -182,6 +287,7 @@ function stagingPaths(file: ChangedFile) {
 }
 
 export async function stageAll(path: string) {
+  if ((await getLocalChanges(path)).unstaged.some((file) => file.status === 'U')) throw new Error('Resolve unmerged files before staging all changes.');
   await git(path, ['add', '--all'], { timeout: 120_000 });
 }
 
@@ -217,6 +323,33 @@ export async function switchBranch(path: string, branch: string, create: boolean
 export async function renameBranch(path: string, branch: string, newName: string) {
   await validateBranchName(path, newName);
   await git(path, ['branch', '--move', '--', branch, newName], { timeout: 120_000 });
+}
+
+export async function mergeBranches(path: string, source: string, destination: string, expectedBranch: string) {
+  const sourceRef = `refs/heads/${source}`;
+  const [branch, changes, sourceId, destinationId] = await Promise.all([
+    currentBranch(path), getLocalChanges(path),
+    git(path, ['rev-parse', '--verify', '--quiet', sourceRef], { onExitOne: 'empty' }),
+    git(path, ['rev-parse', '--verify', '--quiet', `refs/heads/${destination}`], { onExitOne: 'empty' }),
+  ]);
+  if (!sourceId || !destinationId) throw new Error('A branch no longer exists. Refresh the repository and try again.');
+  if (branch !== expectedBranch) throw new Error('The checked-out branch changed. Review the current branch and try again.');
+  if (changes.mergeHead) throw new Error('Finish the merge in progress before starting another merge.');
+  if (changes.staged.length || changes.unstaged.some((file) => file.status !== '?')) {
+    throw new Error('Commit or stash your tracked changes before merging branches.');
+  }
+  if (branch !== destination) await switchBranch(path, destination, false);
+  if (await currentBranch(path) !== destination) throw new Error('The destination branch is no longer checked out.');
+  await git(path, ['merge', '--no-edit', '--no-autostash', '--no-overwrite-ignore', '--', sourceRef], { timeout: 120_000 });
+}
+
+export async function abortMerge(path: string, expectedMergeHead: string) {
+  const mergeHead = await currentMergeHead(path);
+  if (!mergeHead) throw new Error('There is no merge in progress.');
+  if (mergeHead !== expectedMergeHead) throw new Error('The merge changed. Review it before trying again.');
+  // Choosing a side can stage the exact blob without recording the working file's stat data.
+  await git(path, ['update-index', '--unmerged', '--refresh'], { onExitOne: 'empty' });
+  await git(path, ['merge', '--abort'], { timeout: 120_000 });
 }
 
 export async function syncBranch(path: string, action: RemoteAction, expectedBranch: string, chosenRemote?: string) {
@@ -294,7 +427,9 @@ export async function updateStashes(path: string, action: StashAction): Promise<
     } else {
       const entry = before.find(({ selector, id }) => selector === action.selector && id === action.id);
       if (!entry) throw new Error('The stash list has changed. Select the stash again.');
-      await git(path, ['stash', action.kind, '--index', '--', action.kind === 'apply' ? entry.id : entry.selector], options);
+      const args = action.kind === 'drop' ? ['drop', '--', entry.selector]
+        : [action.kind, '--index', '--', action.kind === 'apply' ? entry.id : entry.selector];
+      await git(path, ['stash', ...args], options);
     }
   } catch (reason) {
     error = reason instanceof Error ? reason.message : String(reason);
@@ -304,6 +439,7 @@ export async function updateStashes(path: string, action: StashAction): Promise<
   if (error) return { stashes, error };
   if (action.kind === 'apply') return { stashes, feedback: 'Stash applied.' };
   if (action.kind === 'pop') return { stashes, feedback: 'Stash popped.' };
+  if (action.kind === 'drop') return { stashes, feedback: 'Stash removed.' };
   const saved = before.length !== stashes.length || before[0]?.id !== stashes[0]?.id;
   return { stashes, feedback: saved ? 'Changes stashed.' : 'No changes to stash.' };
 }

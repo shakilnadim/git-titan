@@ -26,7 +26,11 @@ export type Repository = {
 
 export type ChangedFile = { status: string; path: string; previousPath?: string };
 export type ChangeGroup = 'staged' | 'unstaged';
-export type LocalChanges = Record<ChangeGroup, ChangedFile[]>;
+export type LocalChanges = Record<ChangeGroup, ChangedFile[]> & { mergeHead?: string };
+export type ConflictSide = { id: string; text?: string };
+export type ConflictDetails = { version: string; current?: ConflictSide; incoming?: ConflictSide; workingText?: string };
+export type ConflictResolution = { kind: 'current' | 'incoming' | 'working' }
+  | { kind: 'edit'; text: string; original: string };
 
 export type RepositoryTab = { path: string; name: string } & ({ repo: Repository } | { error: string });
 export type TabSession = { tabs: RepositoryTab[]; activePath: string | null };
@@ -38,7 +42,7 @@ export type StashEntry = { selector: string; id: string; summary: string };
 export type StashGroup = ChangeGroup | 'untracked';
 export type StashDetails = Record<StashGroup, ChangedFile[]>;
 export type StashAction = { kind: 'save'; message: string; includeUntracked: boolean }
-  | { kind: 'apply' | 'pop'; selector: string; id: string };
+  | { kind: 'apply' | 'pop' | 'drop'; selector: string; id: string };
 export type StashUpdate = { stashes: StashEntry[]; error?: string; feedback?: string };
 
 export type CommitDetails = {
@@ -54,6 +58,8 @@ export type Titan = {
   details: (repository: string, id: string) => Promise<CommitDetails>;
   diff: (repository: string, id: string, fileIndex: number) => Promise<string>;
   changes: (repository: string) => Promise<LocalChanges>;
+  conflict: (repository: string, path: string) => Promise<ConflictDetails>;
+  resolveConflict: (repository: string, path: string, version: string, resolution: ConflictResolution) => Promise<void>;
   localDiff: (repository: string, group: ChangeGroup, path: string) => Promise<string>;
   setStaged: (repository: string, group: ChangeGroup, path: string) => Promise<void>;
   stageAll: (repository: string) => Promise<void>;
@@ -64,8 +70,12 @@ export type Titan = {
   branchMenu: (repository: string, branch: string, kind: 'branch' | 'remote') => Promise<void>;
   onRenameBranch: (listener: (repository: string, branch: string) => void) => () => void;
   renameBranch: (repository: string, branch: string, newName: string) => Promise<RepositoryUpdate>;
+  mergeBranches: (repository: string, source: string, destination: string, expectedBranch: string) => Promise<RepositoryUpdate & { error?: string }>;
+  abortMerge: (repository: string, mergeHead: string) => Promise<RepositoryUpdate>;
   syncBranch: (repository: string, action: RemoteAction, branch: string, remote?: string) => Promise<RepositoryUpdate & { error?: string }>;
   stashes: (repository: string) => Promise<StashEntry[]>;
+  stashMenu: (repository: string, selector: string, id: string) => Promise<void>;
+  onRemoveStash: (listener: (repository: string, selector: string, id: string) => void) => () => void;
   stash: (repository: string, action: StashAction) => Promise<StashUpdate>;
   stashDetails: (repository: string, id: string) => Promise<StashDetails>;
   stashDiff: (repository: string, id: string, group: StashGroup, index: number) => Promise<string>;

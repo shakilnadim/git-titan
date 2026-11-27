@@ -3,8 +3,8 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
-import { createCommit, getDetails, getDiff, getLocalChanges, getLocalDiff, getStashDetails, getStashDiff, getStashes, openRepository, renameBranch, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
-import type { ChangeGroup, CommitDetails, RemoteAction, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
+import { abortMerge, createCommit, getConflict, getDetails, getDiff, getLocalChanges, getLocalDiff, getStashDetails, getStashDiff, getStashes, mergeBranches, openRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import type { ChangeGroup, CommitDetails, ConflictResolution, RemoteAction, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
 const dist = join(__dirname, '../../dist');
@@ -182,6 +182,13 @@ app.whenReady().then(() => {
     return getLocalChanges(path);
   });
 
+  ipcMain.handle('repo:conflict', (event, path: string, file: string) => {
+    requireRepository(event, path);
+    return getConflict(path, file);
+  });
+  ipcMain.handle('repo:resolve-conflict', (event, path: string, file: string, version: string, resolution: ConflictResolution) =>
+    mutate(event, path, () => resolveConflict(path, file, version, resolution)));
+
   ipcMain.handle('repo:local-diff', (event, path: string, group: ChangeGroup, filePath: string) => {
     requireRepository(event, path);
     if (group !== 'staged' && group !== 'unstaged') throw new Error('Invalid local change group.');
@@ -242,9 +249,36 @@ app.whenReady().then(() => {
     return { ...await reloadRepository(path), error };
   }));
 
+  ipcMain.handle('repo:merge-branches', (event, path: string, source: string, destination: string, expectedBranch: string) => mutate(event, path, async () => {
+    const repo = requireRepository(event, path);
+    if (source === destination || !hasBranch(repo, source, 'branch') || !hasBranch(repo, destination, 'branch')) {
+      throw new Error('Choose two different local branches to merge.');
+    }
+    let error: string | undefined;
+    try {
+      await mergeBranches(path, source, destination, expectedBranch);
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : String(reason);
+    }
+    return { ...await reloadRepository(path), error };
+  }));
+
+  ipcMain.handle('repo:abort-merge', (event, path: string, mergeHead: string) => mutate(event, path, async () => {
+    await abortMerge(path, mergeHead);
+    return reloadRepository(path);
+  }));
+
   ipcMain.handle('repo:stashes', (event, path: string) => {
     requireRepository(event, path);
     return getStashes(path);
+  });
+
+  ipcMain.handle('repo:stash-menu', (event, path: string, selector: string, id: string) => {
+    const owner = requireWindow(event);
+    requireRepository(event, path);
+    Menu.buildFromTemplate([{ id: 'remove-stash', label: 'Remove stash', click: () => {
+      if (!owner.isDestroyed()) owner.webContents.send('repo:remove-stash-requested', path, selector, id);
+    } }]).popup({ window: owner });
   });
 
   ipcMain.handle('repo:stash-details', (event, path: string, id: string) => {
@@ -259,7 +293,9 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('repo:stash', (event, path: string, action: StashAction) => mutate(event, path, () => {
-    if (!action || (action.kind !== 'save' && action.kind !== 'apply' && action.kind !== 'pop')) throw new Error('Invalid stash action.');
+    if (!action || (action.kind !== 'save' && action.kind !== 'apply' && action.kind !== 'pop' && action.kind !== 'drop')) {
+      throw new Error('Invalid stash action.');
+    }
     return updateStashes(path, action);
   }));
 

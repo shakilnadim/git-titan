@@ -1,7 +1,7 @@
-import { Activity, useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type SetStateAction } from 'react';
+import { Activity, useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
 import { createRoot } from 'react-dom/client';
 import { laneWidth, layoutGraph, rowHeight, type GraphRow } from './graph';
-import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, LocalChanges, Ref, RemoteAction, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
+import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, Ref, RemoteAction, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
 import './style.css';
 
 const colors = ['#96d8a2', '#87b8f5', '#d4a4fa', '#efb479', '#70cecb', '#ec91a8'];
@@ -14,8 +14,16 @@ type FileSelection = ({ path: string } & ({ commitId: string; index: number } | 
 type HistorySelection = string | null | StashEntry;
 type SelectFile = (file: FileSelection) => void;
 type SuccessNotice = { text: string; expiresAt: number };
+type StashControls = {
+  busy: boolean;
+  run: (action: StashAction) => Promise<boolean>;
+  remove: (entry: StashEntry) => void;
+  menu: (event: MouseEvent, entry: StashEntry) => void;
+};
 type SyncStatus = { branch: string; running?: RemoteAction; error?: string; feedback?: SuccessNotice };
 type RepositoryForm = { mode: 'create'; name: string } | { mode: 'rename'; oldName: string; name: string } | { mode: 'stash' };
+type BranchMerge = { source: string; destination: string; currentBranch: string };
+const branchDragType = 'application/x-git-titan-branch';
 const stashGroups = [{ group: 'staged', label: 'Staged' }, { group: 'unstaged', label: 'Unstaged' }, { group: 'untracked', label: 'Untracked' }] as const;
 
 function sameStash(left: StashEntry | undefined, right: StashEntry) {
@@ -38,7 +46,9 @@ function SuccessMessage({ notice, onDismiss, className }: { notice: SuccessNotic
   </div>;
 }
 
-function ErrorPopup({ error, onDismiss }: { error: string; onDismiss: () => void }) {
+function Popup({ heading, children, actions, onDismiss, alert = false }: {
+  heading: string; children: ReactNode; actions: ReactNode; onDismiss: () => void; alert?: boolean;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   const description = useId();
@@ -49,17 +59,17 @@ function ErrorPopup({ error, onDismiss }: { error: string; onDismiss: () => void
     return () => popup.close();
   }, []);
 
-  function dismiss() {
-    dialog.current?.close();
-    onDismiss();
-  }
-
-  return <dialog ref={dialog} className="error-popup" role="alertdialog" aria-labelledby={title} aria-describedby={description}
-    onCancel={(event) => { event.preventDefault(); dismiss(); }}>
-    <h2 id={title}>Git error</h2>
-    <p id={description}>{error}</p>
-    <footer><button className="open-button" type="button" onClick={dismiss}>Close</button></footer>
+  return <dialog ref={dialog} className="error-popup" role={alert ? 'alertdialog' : undefined} aria-labelledby={title} aria-describedby={description}
+    onCancel={(event) => { event.preventDefault(); onDismiss(); }}>
+    <h2 id={title}>{heading}</h2>
+    <p id={description}>{children}</p>
+    <footer>{actions}</footer>
   </dialog>;
+}
+
+function ErrorPopup({ error, onDismiss }: { error: string; onDismiss: () => void }) {
+  return <Popup heading="Git error" alert onDismiss={onDismiss}
+    actions={<button className="open-button" type="button" onClick={onDismiss}>Close</button>}>{error}</Popup>;
 }
 
 function message(error: unknown) {
@@ -113,7 +123,7 @@ function GraphCell({ row, width }: { row: GraphRow; width: number }) {
   return <canvas aria-hidden="true" ref={canvas} style={{ width, height: rowHeight }} />;
 }
 
-function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, onListChanged, onChange, onError }: {
+function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, onListChanged, controls, onError }: {
   repo: Repository;
   stashes?: StashEntry[];
   selected?: StashEntry;
@@ -121,13 +131,12 @@ function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, 
   closeForm: () => void;
   onSelect: (entry: StashEntry) => void;
   onListChanged: (entries: StashEntry[]) => void;
-  onChange: () => void;
+  controls: StashControls;
   onError: (error: string) => void;
 }) {
   const [draft, setDraft] = useState('');
   const [includeUntracked, setIncludeUntracked] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState<SuccessNotice>();
+  const { busy, run } = controls;
   const section = useRef<HTMLDetailsElement>(null);
 
   useEffect(() => {
@@ -142,26 +151,11 @@ function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, 
     return () => { active = false; };
   }, [repo.path, onListChanged, onError]);
 
-  async function run(action: StashAction) {
-    setBusy(true);
-    setFeedback(undefined);
-    try {
-      const result = await window.titan.stash(repo.path, action);
-      onListChanged(result.stashes);
-      if (result.error) onError(result.error);
-      if (result.feedback) {
-        setFeedback(successNotice(result.feedback));
-        if (action.kind === 'save') {
-          closeForm();
-          setDraft('');
-          setIncludeUntracked(false);
-        }
-      }
-    } catch (reason) {
-      onError(message(reason));
-    } finally {
-      onChange();
-      setBusy(false);
+  async function saveStash() {
+    if (await run({ kind: 'save', message: draft, includeUntracked })) {
+      closeForm();
+      setDraft('');
+      setIncludeUntracked(false);
     }
   }
 
@@ -169,7 +163,7 @@ function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, 
     <summary>Stashes {stashes && <span>{stashes.length}</span>}</summary>
     {showForm && <form className="branch-form stash-form" onSubmit={(event) => {
       event.preventDefault();
-      void run({ kind: 'save', message: draft, includeUntracked });
+      void saveStash();
     }}>
       <label>Stash message (optional)<input type="text" value={draft} disabled={busy} onChange={(event) => setDraft(event.target.value)} /></label>
       <label className="stash-option"><input type="checkbox" checked={includeUntracked} disabled={busy}
@@ -179,10 +173,8 @@ function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, 
         <button type="submit" className="refresh-changes" disabled={busy}>Save stash</button>
       </div>
     </form>}
-    {feedback && <SuccessMessage notice={feedback} className="stash-feedback"
-      onDismiss={() => setFeedback((current) => current === feedback ? undefined : current)} />}
     {stashes?.length ? <ul className="stash-list">
-      {stashes.map((entry) => <li key={`${entry.selector}:${entry.id}`}>
+      {stashes.map((entry) => <li key={`${entry.selector}:${entry.id}`} onContextMenu={(event) => controls.menu(event, entry)}>
         <button type="button" className="stash-select" aria-pressed={sameStash(selected, entry)} onClick={() => onSelect(entry)}>
           <code title={entry.id}>{entry.selector}</code>
           <span className="truncate" title={entry.summary}>{entry.summary}</span>
@@ -192,13 +184,15 @@ function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, 
             onClick={() => void run({ kind: 'apply', selector: entry.selector, id: entry.id })}>Apply</button>
           <button type="button" className="refresh-changes" disabled={busy} aria-label={`Pop ${entry.selector}`}
             onClick={() => void run({ kind: 'pop', selector: entry.selector, id: entry.id })}>Pop</button>
+          <button type="button" className="refresh-changes" disabled={busy} aria-label={`Remove ${entry.selector}`}
+            onClick={() => controls.remove(entry)}>Remove</button>
         </div>
       </li>)}
     </ul> : null}
   </details>;
 }
 
-function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setActionForm, onSelect, onSelectStash, onStashListChanged, onBranchChanged, onStashChange, onError }: {
+function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setActionForm, onSelect, onSelectStash, onStashListChanged, onBranchChanged, onMergeChanged, stashControls, onError }: {
   repo: Repository;
   selected: string;
   stashes?: StashEntry[];
@@ -209,12 +203,17 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
   onSelectStash: (entry: StashEntry) => void;
   onStashListChanged: (entries: StashEntry[]) => void;
   onBranchChanged: (repo: Repository, switched: boolean) => void;
-  onStashChange: () => void;
+  onMergeChanged: (repo: Repository | undefined, failed: boolean) => Promise<boolean>;
+  stashControls: StashControls;
   onError: (error: string) => void;
 }) {
   const form = actionForm?.mode === 'stash' ? undefined : actionForm;
   const branchName = form?.name ?? '';
   const [busy, setBusy] = useState(false);
+  const [merge, setMerge] = useState<BranchMerge>();
+  const [mergeFeedback, setMergeFeedback] = useState<SuccessNotice>();
+  const [dropTarget, setDropTarget] = useState<string>();
+  const dragSource = useRef<string | null>(null);
   const available = new Set(repo.commits.map(({ id }) => id));
   const groups = [{ label: 'Local branches', kind: 'branch' }, { label: 'Remote branches', kind: 'remote' }, { label: 'Tags', kind: 'tag' }];
 
@@ -260,8 +259,39 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
     }
   }
 
+  function endBranchDrag() {
+    dragSource.current = null;
+    setDropTarget(undefined);
+  }
+
+  async function confirmMerge(pending: BranchMerge) {
+    setMerge(undefined);
+    setMergeFeedback(undefined);
+    setBusy(true);
+    try {
+      const { source, destination, currentBranch } = pending;
+      const result = await window.titan.mergeBranches(repo.path, source, destination, currentBranch);
+      const conflicted = await onMergeChanged('repo' in result ? result.repo : undefined, Boolean(result.error));
+      if (result.error) onError(conflicted ? 'This merge has conflicts. Open the conflicted files in Local Changes to resolve them.' : result.error);
+      else if ('refreshError' in result) onError(`Merge finished. Reopen the repository to refresh its history.\n${result.refreshError}`);
+      else setMergeFeedback(successNotice(`Finished merging ${source} into ${destination}.`));
+    } catch (reason) {
+      onError(message(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return <aside className="sidebar" aria-label="Repository references">
     <div className="pane-heading">References</div>
+    {merge && <Popup heading="Merge branches" onDismiss={() => setMerge(undefined)} actions={<>
+      <button type="button" className="open-button secondary" autoFocus onClick={() => setMerge(undefined)}>Cancel</button>
+      <button type="button" className="open-button" onClick={() => void confirmMerge(merge)}>Merge</button>
+    </>}>
+      Merge <strong>{merge.source}</strong> into <strong>{merge.destination}</strong>?
+      {merge.currentBranch !== merge.destination && <> Git Titan will check out <strong>{merge.destination}</strong> first.</>}
+    </Popup>}
+    {mergeFeedback && <SuccessMessage notice={mergeFeedback} className="stash-feedback" onDismiss={() => setMergeFeedback(undefined)} />}
     {form && <form className="branch-form" onSubmit={(event) => { event.preventDefault(); submitBranch(); }}>
       <label>{form.mode === 'rename' ? 'New branch name' : 'Branch name'}
         <input key={form.mode} type="text" autoFocus required value={branchName} disabled={busy}
@@ -276,7 +306,7 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
       </div>
     </form>}
     <StashSection repo={repo} stashes={stashes} selected={selectedStash} showForm={actionForm?.mode === 'stash'}
-      onSelect={onSelectStash} onListChanged={onStashListChanged} onChange={onStashChange} onError={onError}
+      onSelect={onSelectStash} onListChanged={onStashListChanged} controls={stashControls} onError={onError}
       closeForm={() => setActionForm((current) => current?.mode === 'stash' ? undefined : current)} />
     {groups.map(({ label, kind }) => {
       const refs = repo.refs.filter((ref) => ref.kind === kind);
@@ -293,9 +323,33 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
           const local = ref.kind === 'branch';
           const current = local && ref.name === repo.branch;
           const visible = available.has(ref.id);
-          return <button className="reference" key={ref.name} type="button"
+          return <button className="reference" key={ref.name} type="button" data-merge-target={local && dropTarget === ref.name ? '' : undefined}
             disabled={local ? busy : ref.kind === 'tag' && !visible} aria-current={(local ? current : ref.id === selected) ? 'true' : undefined}
-            title={local ? `${ref.name} · ${current ? 'Current branch' : 'Double-click or press Enter to switch'}` : visible ? ref.name : `${ref.name} is outside the loaded history`}
+            title={local ? `${ref.name} · ${current ? 'Current branch' : 'Double-click or press Enter to switch'} · Drag onto a local branch to merge` : visible ? ref.name : `${ref.name} is outside the loaded history`}
+            draggable={local && !busy}
+            onDragStart={local ? (event) => {
+              dragSource.current = ref.name;
+              event.dataTransfer.effectAllowed = 'move';
+              event.dataTransfer.setData(branchDragType, ref.name);
+            } : undefined}
+            onDragEnd={local ? endBranchDrag : undefined}
+            onDragOver={local ? (event) => {
+              if (busy || !dragSource.current || dragSource.current === ref.name || !event.dataTransfer.types.includes(branchDragType)) return;
+              event.preventDefault();
+              event.dataTransfer.dropEffect = 'move';
+              setDropTarget(ref.name);
+            } : undefined}
+            onDragLeave={local ? (event) => {
+              if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+              setDropTarget((target) => target === ref.name ? undefined : target);
+            } : undefined}
+            onDrop={local ? (event) => {
+              const source = event.dataTransfer.getData(branchDragType);
+              if (busy || !source || source !== dragSource.current || source === ref.name) return;
+              event.preventDefault();
+              setMerge({ source, destination: ref.name, currentBranch: repo.branch });
+              endBranchDrag();
+            } : undefined}
             onClick={(event) => {
               if (local && event.detail === 0 && !current) void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch');
               else if (visible) onSelect(ref.id);
@@ -312,7 +366,7 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
   </aside>;
 }
 
-function History({ repo, stashes, selected, hasLocalChanges, covered, onSelect, onSelectStash }: {
+function History({ repo, stashes, selected, hasLocalChanges, covered, onSelect, onSelectStash, onStashMenu }: {
   repo: Repository;
   stashes?: StashEntry[];
   selected: HistorySelection;
@@ -320,6 +374,7 @@ function History({ repo, stashes, selected, hasLocalChanges, covered, onSelect, 
   covered: boolean;
   onSelect: (id: string | null) => void;
   onSelectStash: (entry: StashEntry) => void;
+  onStashMenu: (event: MouseEvent, entry: StashEntry) => void;
 }) {
   const graph = useMemo(() => layoutGraph(repo.commits), [repo]);
   const selectedStash = selected && typeof selected === 'object' ? selected : undefined;
@@ -343,7 +398,8 @@ function History({ repo, stashes, selected, hasLocalChanges, covered, onSelect, 
           <span className="truncate">Local Changes</span><span /><span /><span />
         </button>}
         {stashes?.map((entry) => <button type="button" key={`${entry.selector}:${entry.id}`} data-stash-selector={entry.selector}
-          className="graph-work-row stash-row columns" style={columnStyle} aria-pressed={sameStash(selectedStash, entry)} onClick={() => onSelectStash(entry)}>
+          className="graph-work-row stash-row columns" style={columnStyle} aria-pressed={sameStash(selectedStash, entry)}
+          onClick={() => onSelectStash(entry)} onContextMenu={(event) => onStashMenu(event, entry)}>
           <span className="graph-entry-icon" style={{ width: graph.width }}><ActionIcon name="stash" /></span>
           <span className="commit-summary"><code className="stash-selector">{entry.selector}</code><span className="truncate" title={entry.summary}>{entry.summary}</span></span>
           <span /><span /><code className="row-meta">{entry.id.slice(0, 7)}</code>
@@ -406,6 +462,67 @@ function FileButton({ file, selected, disabled, onClick }: {
   return <button className="file" type="button" title={label} aria-pressed={selected} disabled={disabled} onClick={onClick}>
     <span className={`file-status ${status}`} title={statusLabels[status]}>{status}</span><span className="truncate">{label}</span>
   </button>;
+}
+
+function ConflictResolver({ repo, file, onResolved, onError }: {
+  repo: string; file: string; onResolved: () => Promise<void>; onError: (error: string) => void;
+}) {
+  const [details, setDetails] = useState<ConflictDetails>();
+  const [draft, setDraft] = useState('');
+  const [loadingError, setLoadingError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    window.titan.conflict(repo, file).then((conflict) => {
+      if (!active) return;
+      setDetails(conflict);
+      setDraft(conflict.workingText ?? '');
+    }, (reason) => { if (active) setLoadingError(message(reason)); });
+    return () => { active = false; };
+  }, [repo, file]);
+
+  async function resolve(resolution: ConflictResolution) {
+    if (!details || saving) return;
+    setSaving(true);
+    try {
+      await window.titan.resolveConflict(repo, file, details.version, resolution);
+      await onResolved();
+    } catch (reason) {
+      onError(message(reason));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (loadingError) return <p className="panel-note error" role="alert">{loadingError}</p>;
+  if (!details) return <p className="panel-note" role="status">Loading conflict…</p>;
+  const sides = [{ kind: 'current', label: 'Current', side: details.current },
+    { kind: 'incoming', label: 'Incoming', side: details.incoming }] as const;
+
+  const original = details.workingText;
+  return <div className="conflict-resolver">
+    <div className="conflict-sides">
+      {sides.map(({ kind, label, side }) => <section key={kind} aria-label={`${label} version`}>
+        <header><h3>{label}</h3>
+          <button type="button" className="refresh-changes" disabled={saving} onClick={() => void resolve({ kind })}>
+            {side ? `Use ${kind} version` : `Accept ${kind} deletion`}
+          </button>
+        </header>
+        {side?.text !== undefined ? <pre>{side.text || '(Empty file)'}</pre>
+          : <p className="panel-note">{side ? `Preview unavailable · ${side.id.slice(0, 7)}` : 'Deleted on this side.'}</p>}
+      </section>)}
+    </div>
+    {original !== undefined ? <form className="conflict-edit" onSubmit={(event) => {
+      event.preventDefault();
+      void resolve({ kind: 'edit', text: draft, original });
+    }}>
+      <label>Resolved file<textarea rows={12} value={draft} spellCheck={false} disabled={saving} onChange={(event) => setDraft(event.target.value)} /></label>
+      <div><button type="submit" className="open-button" disabled={saving}>{saving ? 'Saving…' : 'Save and stage resolution'}</button></div>
+    </form> : <p className="panel-note">Choose a version above, or resolve the file externally.</p>}
+    <div className="conflict-working"><button type="button" className="refresh-changes" disabled={saving}
+      title="Stage the file currently on disk" onClick={() => void resolve({ kind: 'working' })}>Stage external edits</button></div>
+  </div>;
 }
 
 function Inspector({ repo, commit, fileIndex, onSelectFile }: {
@@ -494,9 +611,10 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
   const [description, setDescription] = useState('');
   const [agent, setAgent] = useState<CommitAgent>('codex');
   const groups = [{ group: 'staged', label: 'Staged files' }, { group: 'unstaged', label: 'Unstaged files' }] as const;
-  const hasConflicts = changes?.unstaged.some(({ status }) => status === 'U');
+  const conflicts = changes?.unstaged.filter(({ status }) => status === 'U') ?? [];
+  const hasConflicts = conflicts.length > 0;
   const canGenerate = Boolean(changes?.staged.length && !hasConflicts && !operation);
-  const canCommit = canGenerate && Boolean(title.trim());
+  const canCommit = Boolean((changes?.staged.length || changes?.mergeHead) && !hasConflicts && !operation && title.trim());
 
   async function run(kind: NonNullable<typeof operation>, action: () => Promise<void>, afterUpdate?: (updated: LocalChanges) => void) {
     setOperation(kind);
@@ -575,14 +693,25 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
     {error && <p className="panel-note error" role="alert">{error}</p>}
     {!changes && !error && <p className="panel-note" role="status">Loading local changes…</p>}
     {changes && <div className="files">
-      {groups.map(({ group, label }) => <section key={group} aria-label={label}>
+      {hasConflicts && <section aria-label="Conflicted files">
+        <div className="files-heading conflict-heading">Conflicted files <span>{conflicts.length}</span></div>
+        {conflicts.map((file) => <div className="local-file-row conflict-file" key={file.path}>
+          <FileButton file={file} selected={Boolean(selectedFile && 'group' in selectedFile && selectedFile.group === 'unstaged' && selectedFile.path === file.path)}
+            onClick={() => onSelectFile({ group: 'unstaged', path: file.path })} />
+          <button type="button" className="staging-button" aria-label={`Resolve ${file.path}`}
+            onClick={() => onSelectFile({ group: 'unstaged', path: file.path })}>Resolve</button>
+        </div>)}
+      </section>}
+      {groups.map(({ group, label }) => {
+        const files = changes[group].filter(({ status }) => status !== 'U');
+        return <section key={group} aria-label={label}>
         <div className="files-heading">{label} <span className="file-group-actions">
-          {changes[group].length}
-          <button type="button" className="staging-button" disabled={Boolean(operation) || changes[group].length === 0}
+          {files.length}
+          <button type="button" className="staging-button" disabled={Boolean(operation) || files.length === 0 || (group === 'unstaged' && hasConflicts)}
             onClick={() => changeStaging(group)}>{group === 'staged' ? 'Unstage All' : 'Stage All'}</button>
         </span></div>
-        {changes[group].length === 0 && <p className="panel-note">No {group} changes.</p>}
-        {changes[group].map((file) => {
+        {files.length === 0 && <p className="panel-note">No {group} changes.</p>}
+        {files.map((file) => {
           const action = group === 'staged' ? 'Unstage' : 'Stage';
           return <div className="local-file-row" key={file.path}>
             <FileButton file={file} disabled={Boolean(operation)}
@@ -592,7 +721,8 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
               onClick={() => changeStaging(group, file.path)}>{action}</button>
           </div>;
         })}
-      </section>)}
+        </section>;
+      })}
     </div>}
     <form className="commit-form" onSubmit={(event) => { event.preventDefault(); commit(); }}>
       <div className="commit-agent-controls">
@@ -606,11 +736,12 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
       <p className="commit-agent-note">Sends the staged diff to the selected agent.</p>
       <label>Commit title<input type="text" required value={title} disabled={operation === 'commit' || operation === 'generate'} onChange={(event) => setTitle(event.target.value)} /></label>
       <label>Description (optional)<textarea rows={3} value={description} disabled={operation === 'commit' || operation === 'generate'} onChange={(event) => setDescription(event.target.value)} /></label>
-      {hasConflicts && <p className="commit-feedback">Resolve and stage unmerged files before committing.</p>}
+      {hasConflicts && <p className="commit-feedback">Resolve the conflicted files before committing.</p>}
+      {changes?.mergeHead && !hasConflicts && <p className="commit-feedback">Ready to commit the merge.</p>}
       {actionError && <p className="commit-feedback error" role="alert">{actionError}</p>}
       {feedback && <SuccessMessage notice={feedback} className="commit-feedback"
         onDismiss={() => setFeedback((current) => current === feedback ? undefined : current)} />}
-      <button className="commit-button" type="submit" disabled={!canCommit}>{operation === 'commit' ? 'Committing…' : 'Commit'}</button>
+      <button className="commit-button" type="submit" disabled={!canCommit}>{operation === 'commit' ? 'Committing…' : changes?.mergeHead ? 'Commit merge' : 'Commit'}</button>
     </form>
   </aside>;
 }
@@ -625,10 +756,16 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   const [selected, setSelected] = useState<HistorySelection>(() => repo.commits.find(({ id }) => id === repo.head)?.id ?? repo.commits[0]?.id ?? '');
   const [file, setFile] = useState<FileSelection>();
   const [stashes, setStashes] = useState<StashEntry[]>();
+  const [stashBusy, setStashBusy] = useState(false);
+  const [stashFeedback, setStashFeedback] = useState<SuccessNotice>();
+  const [stashToRemove, setStashToRemove] = useState<StashEntry>();
   const [changes, setChanges] = useState<LocalChanges>();
   const [changesError, setChangesError] = useState('');
   const [sidebarError, setSidebarError] = useState('');
   const [actionForm, setActionForm] = useState<RepositoryForm>();
+  const [pendingAbort, setPendingAbort] = useState<string>();
+  const [aborting, setAborting] = useState(false);
+  const [abortFeedback, setAbortFeedback] = useState<SuccessNotice>();
   const workspace = useRef<HTMLDivElement>(null);
   const statusRequest = useRef<Promise<LocalChanges | undefined> | undefined>(undefined);
   const commit = repo.commits.find(({ id }) => id === selected);
@@ -636,7 +773,9 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   const destination = repo.upstream ? `${repo.upstream.remote}/${repo.upstream.ref.slice('refs/heads/'.length)}` : undefined;
   const fileGroup = file && ('stashId' in file ? file.stashGroup : 'group' in file ? file.group : undefined);
   const diffKind = file && ('stashId' in file ? `${file.stashId}:${file.stashGroup}` : 'group' in file ? file.group : file.commitId);
-  const hasLocalChanges = Boolean(changes?.staged.length || changes?.unstaged.length);
+  const conflicts = changes?.unstaged.filter(({ status }) => status === 'U') ?? [];
+  const hasLocalChanges = Boolean(changes?.staged.length || changes?.unstaged.length || changes?.mergeHead);
+  const isConflict = Boolean(file && 'group' in file && file.group === 'unstaged' && conflicts.some((conflict) => conflict.path === file.path));
 
   const refreshChanges = useCallback((force = false) => {
     if (!force && statusRequest.current) return statusRequest.current;
@@ -669,14 +808,22 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
     };
   }, [repo.branch, repo.head, refreshChanges]);
 
-  const stashListChanged = useCallback((entries: StashEntry[]) => {
+  const stashListChanged = useCallback((entries: StashEntry[], removed?: Pick<StashEntry, 'id' | 'selector'>) => {
     setStashes(entries);
     setSelected((current) => {
       if (!current || typeof current === 'string') return current;
+      if (removed && current.id === removed.id && current.selector === removed.selector) return null;
       return entries.find((entry) => sameStash(current, entry)) ?? entries.find(({ id }) => id === current.id) ?? null;
     });
-    setFile((current) => current && 'stashId' in current && !entries.some(({ id }) => id === current.stashId) ? undefined : current);
+    setFile((current) => current && 'stashId' in current &&
+      (current.stashId === removed?.id || !entries.some(({ id }) => id === current.stashId)) ? undefined : current);
   }, []);
+
+  useEffect(() => window.titan.onRemoveStash((path, selector, id) => {
+    if (path !== repo.path || stashBusy || syncing) return;
+    const entry = stashes?.find((stash) => stash.id === id && stash.selector === selector);
+    if (entry) setStashToRemove(entry);
+  }), [repo.path, stashBusy, stashes, syncing]);
 
   function clearFile() {
     setFile(undefined);
@@ -712,9 +859,70 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
     if (switched) selectRef(next.head);
   }
 
-  function stashChanged() {
-    setFile((current) => current && 'group' in current ? undefined : current);
-    void refreshChanges(true);
+  async function mergeChanged(next: Repository | undefined, failed: boolean) {
+    if (next) branchChanged(next, !failed || next.branch !== repo.branch || next.head !== repo.head);
+    const updated = await refreshChanges(true);
+    const conflicted = updated?.unstaged.some(({ status }) => status === 'U') ?? false;
+    if (conflicted || updated?.mergeHead) selectCommit(null);
+    return conflicted;
+  }
+
+  async function abortMerge(mergeHead: string) {
+    setPendingAbort(undefined);
+    setAbortFeedback(undefined);
+    setAborting(true);
+    try {
+      const result = await window.titan.abortMerge(repo.path, mergeHead);
+      if ('repo' in result) {
+        branchChanged(result.repo, true);
+        setAbortFeedback(successNotice('Merge aborted.'));
+      } else {
+        clearFile();
+        setSidebarError(`Merge aborted. Reopen the repository to refresh its history.\n${result.refreshError}`);
+      }
+    } catch (reason) {
+      setSidebarError(message(reason));
+    } finally {
+      await refreshChanges(true);
+      setAborting(false);
+    }
+  }
+
+  async function conflictResolved(previous: FileSelection) {
+    const updated = await refreshChanges(true);
+    if (!updated) return;
+    const remaining = updated.unstaged.filter(({ status }) => status === 'U');
+    const index = conflicts.findIndex(({ path }) => path === previous.path);
+    const next = remaining[Math.min(Math.max(0, index), remaining.length - 1)];
+    replaceDiff(previous, next ? { group: 'unstaged', path: next.path } : undefined);
+  }
+
+  async function runStash(action: StashAction) {
+    if (stashBusy || syncing) return false;
+    setStashBusy(true);
+    setStashFeedback(undefined);
+    try {
+      const result = await window.titan.stash(repo.path, action);
+      stashListChanged(result.stashes, action.kind === 'drop' && !result.error ? action : undefined);
+      if (result.error) setSidebarError(result.error);
+      if (result.feedback) setStashFeedback(successNotice(result.feedback));
+      return Boolean(result.feedback);
+    } catch (reason) {
+      setSidebarError(message(reason));
+      return false;
+    } finally {
+      if (action.kind !== 'drop') {
+        setFile((current) => current && 'group' in current ? undefined : current);
+        void refreshChanges(true);
+      }
+      setStashBusy(false);
+    }
+  }
+
+  function openStashMenu(event: MouseEvent, entry: StashEntry) {
+    event.preventDefault();
+    if (stashBusy || syncing) return;
+    void window.titan.stashMenu(repo.path, entry.selector, entry.id).catch((reason) => setSidebarError(message(reason)));
   }
 
   return <>
@@ -725,28 +933,58 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
         <button type="button" className="action-button" disabled={Boolean(syncing)} title={destination ? `Push to ${destination}` : undefined}
           onClick={onPush}><ActionIcon name="push" />{syncing === 'push' ? 'Pushing…' : 'Push'}</button>
       </div>
-      <button type="button" className="action-button" aria-expanded={actionForm?.mode === 'stash'} disabled={!repo.head || Boolean(syncing)}
+      <button type="button" className="action-button" aria-expanded={actionForm?.mode === 'stash'} disabled={!repo.head || stashBusy || Boolean(syncing)}
         title={!repo.head ? 'Create a commit before stashing changes.' : undefined}
         onClick={() => setActionForm((current) => current?.mode === 'stash' ? undefined : { mode: 'stash' })}>
         <ActionIcon name="stash" />Stash
       </button>
+      {stash && <>
+        <button type="button" className="action-button" disabled={stashBusy || Boolean(syncing)} title={`Apply ${stash.selector}`}
+          onClick={() => void runStash({ kind: 'apply', selector: stash.selector, id: stash.id })}>
+          <ActionIcon name="stash" />Apply stash
+        </button>
+        <button type="button" className="action-button" disabled={stashBusy || Boolean(syncing)} title={`Pop ${stash.selector}`}
+          onClick={() => void runStash({ kind: 'pop', selector: stash.selector, id: stash.id })}>
+          <ActionIcon name="stash" />Pop stash
+        </button>
+        <button type="button" className="action-button" disabled={stashBusy || Boolean(syncing)} title={`Remove ${stash.selector}`}
+          onClick={() => setStashToRemove(stash)}>
+          <ActionIcon name="stash" />Remove stash
+        </button>
+      </>}
       <button type="button" className="action-button" aria-expanded={actionForm?.mode === 'create'} disabled={Boolean(syncing)}
         onClick={() => setActionForm((current) => current?.mode === 'create' ? undefined : { mode: 'create', name: '' })}>
         <ActionIcon name="branch" />New branch
       </button>
+      {(conflicts.length > 0 || changes?.mergeHead) && <button type="button" className={`conflict-indicator${conflicts.length ? ' unresolved' : ''}`}
+        disabled={aborting}
+        onClick={() => {
+          selectCommit(null);
+          if (conflicts[0]) setFile({ group: 'unstaged', path: conflicts[0].path });
+        }}>
+        {conflicts.length > 0 ? `${conflicts.length} ${changes?.mergeHead ? 'merge ' : ''}${conflicts.length === 1 ? 'conflict' : 'conflicts'}` : 'Merge ready to commit'}
+      </button>}
+      {changes?.mergeHead && <button type="button" className="action-button abort-merge" disabled={aborting || Boolean(syncing)}
+        onClick={() => setPendingAbort(changes.mergeHead)}>{aborting ? 'Aborting…' : 'Abort merge'}</button>}
+      {stashFeedback && <SuccessMessage notice={stashFeedback} className="stash-feedback"
+        onDismiss={() => setStashFeedback((current) => current === stashFeedback ? undefined : current)} />}
+      {abortFeedback && <SuccessMessage notice={abortFeedback} className="merge-abort-feedback" onDismiss={() => setAbortFeedback(undefined)} />}
     </div>
     <div className="workspace" ref={workspace}>
       <Sidebar repo={repo} selected={commit?.id ?? ''} stashes={stashes} selectedStash={stash} actionForm={actionForm} setActionForm={setActionForm}
         onSelect={selectRef} onSelectStash={selectStash} onStashListChanged={stashListChanged} onBranchChanged={branchChanged}
-        onStashChange={stashChanged} onError={setSidebarError} />
+        onMergeChanged={mergeChanged} onError={setSidebarError}
+        stashControls={{ busy: stashBusy || Boolean(syncing), run: runStash, remove: setStashToRemove, menu: openStashMenu }} />
       <History repo={repo} stashes={stashes} selected={selected} hasLocalChanges={hasLocalChanges}
-        covered={Boolean(file)} onSelect={selectCommit} onSelectStash={selectStash} />
-      {file && <section className="diff" aria-label="Diff viewer">
+        covered={Boolean(file)} onSelect={selectCommit} onSelectStash={selectStash} onStashMenu={openStashMenu} />
+      {file && <section className="diff" aria-label={isConflict ? 'Conflict resolver' : 'Diff viewer'}>
         <div className="pane-heading diff-heading">
-          <span className="truncate" title={file.path}>{file.path}{fileGroup && <small className="diff-group">{fileGroup}</small>}</span>
-          <button type="button" className="close-icon close-diff" aria-label="Close diff" title="Close diff" autoFocus onClick={closeDiff} />
+          <span className="truncate" title={file.path}>{file.path}{fileGroup && <small className={isConflict ? 'conflict-label' : 'diff-group'}>{isConflict ? 'Conflict' : fileGroup}</small>}</span>
+          <button type="button" className="close-icon close-diff" aria-label={isConflict ? 'Close conflict resolver' : 'Close diff'}
+            title={isConflict ? 'Close conflict resolver' : 'Close diff'} autoFocus onClick={closeDiff} />
         </div>
-        <Patch key={`${diffKind}\0${file.path}`} path={repo.path} file={file} />
+        {isConflict ? <ConflictResolver key={file.path} repo={repo.path} file={file.path} onResolved={() => conflictResolved(file)} onError={setSidebarError} />
+          : <Patch key={`${diffKind}\0${file.path}`} path={repo.path} file={file} />}
       </section>}
       {selected === null ? <LocalInspector key={repo.path} path={repo.path} changes={changes} error={changesError} refreshChanges={refreshChanges} selectedFile={file} onSelectFile={setFile}
         onReplaceDiff={replaceDiff} onRefresh={clearFile} onCommit={onRepositoryUpdate} onError={setSidebarError} /> :
@@ -755,6 +993,17 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
           onSelectFile={setFile} /> :
         <aside className="inspector" aria-label="Commit details"><div className="pane-heading">Commit details</div><p className="panel-note">Select a commit to inspect its changes.</p></aside>}
     </div>
+    {stashToRemove && <Popup heading="Remove stash?" onDismiss={() => setStashToRemove(undefined)} actions={<>
+      <button className="open-button secondary" type="button" autoFocus onClick={() => setStashToRemove(undefined)}>Cancel</button>
+      <button className="open-button danger-button" type="button" onClick={() => {
+        setStashToRemove(undefined);
+        void runStash({ kind: 'drop', id: stashToRemove.id, selector: stashToRemove.selector });
+      }}>Remove stash</button>
+    </>}>Delete the saved stash <strong>{stashToRemove.selector} · {stashToRemove.summary}</strong>?</Popup>}
+    {pendingAbort && <Popup heading="Abort merge?" onDismiss={() => setPendingAbort(undefined)} actions={<>
+      <button className="open-button secondary" type="button" autoFocus onClick={() => setPendingAbort(undefined)}>Cancel</button>
+      <button className="open-button danger-button" type="button" onClick={() => void abortMerge(pendingAbort)}>Abort merge</button>
+    </>}>Conflict resolutions and edits made during this merge can be lost.</Popup>}
     {sidebarError && <ErrorPopup error={sidebarError} onDismiss={() => setSidebarError('')} />}
   </>;
 }
