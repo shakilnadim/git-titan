@@ -4,7 +4,15 @@ Git Titan is a desktop Git history browser built with Electron, React, and TypeS
 
 Select **Local Changes** above the graph to inspect staged, unstaged, and untracked files. Use **Stage** or **Unstage** beside a file, or use **Stage All** and **Unstage All** for the entire group. Enter a commit title and an optional description, then select **Commit**. Use **Refresh** after editing or staging files outside the app.
 
+To draft a commit message, choose Codex, Claude Code, or GitHub Copilot and select **Generate message**. Git Titan uses your existing sign-in and sends the staged diff to the selected agent. On Windows, Git Titan can use the Codex desktop app installed from Microsoft Store. Agent CLIs on your PATH also work. Review or edit the generated fields before committing.
+
 Use **Open repository** to add a tab. Git Titan remembers the open tabs, their order, and the active tab when you restart it.
+
+The toolbar below the repository tabs contains **Pull**, **Push**, **Stash**, and **New branch**. Use **New branch** to create and switch to a branch from the current checkout. Double-click a local branch to switch to it. Right-click a branch to copy its name or rename it if it is local.
+
+Use **Pull** to fast-forward the current branch from its upstream. Use **Push** to send its commits to the upstream branch. For a branch without an upstream, choose a configured remote and select **Push and set upstream** to publish it under the same name.
+
+Use **Stash** to save staged and unstaged changes temporarily. Add a message or select **Include untracked files** if needed. Select a stash in the commit graph or the References sidebar, then select a changed file to open its diff. In the sidebar, **Apply** restores a stash and keeps it in the list. **Pop** restores it and removes it from the list after a successful restore. Both restore the staged state.
 
 ## Run locally
 

@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, net, protocol, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, protocol, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createCommit, getDetails, getDiff, getLocalChanges, getLocalDiff, openRepository, setStaged, stageAll, unstageAll } from './git.cjs';
-import type { ChangeGroup, CommitDetails, CommitResult, RepositoryTab, TabSession } from '../shared.js';
+import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
+import { createCommit, getDetails, getDiff, getLocalChanges, getLocalDiff, getStashDetails, getStashDiff, getStashes, openRepository, renameBranch, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import type { ChangeGroup, CommitDetails, RemoteAction, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
 const dist = join(__dirname, '../../dist');
@@ -35,6 +36,11 @@ function requireRepository(event: IpcMainInvokeEvent, path: string) {
   return tab.repo;
 }
 
+function hasBranch(repo: Repository, name: string, kind: 'branch' | 'remote') {
+  if (!name || (kind !== 'branch' && kind !== 'remote')) return false;
+  return (kind === 'branch' && !repo.head && repo.branch === name) || repo.refs.some((ref) => ref.kind === kind && ref.name === name);
+}
+
 async function mutate<T>(event: IpcMainInvokeEvent, path: string, operation: () => Promise<T>) {
   requireRepository(event, path);
   if (mutations.has(path)) throw new Error('Another Git operation is running for this repository.');
@@ -43,6 +49,18 @@ async function mutate<T>(event: IpcMainInvokeEvent, path: string, operation: () 
     return await operation();
   } finally {
     mutations.delete(path);
+  }
+}
+
+async function reloadRepository(path: string): Promise<RepositoryUpdate> {
+  try {
+    const repo = await openRepository(path);
+    if (repo.path !== path) throw new Error('The repository root has changed.');
+    session = { ...session, tabs: session.tabs.map((tab) => tab.path === path ? { path, name: repo.name, repo } : tab) };
+    if (cachedDetails?.path === path) cachedDetails = undefined;
+    return { repo };
+  } catch (error) {
+    return { refreshError: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -178,16 +196,71 @@ app.whenReady().then(() => {
   ipcMain.handle('repo:stage-all', (event, path: string) => mutate(event, path, () => stageAll(path)));
   ipcMain.handle('repo:unstage-all', (event, path: string) => mutate(event, path, () => unstageAll(path)));
 
-  ipcMain.handle('repo:commit', (event, path: string, message: string) => mutate(event, path, async (): Promise<CommitResult> => {
+  ipcMain.handle('repo:commit', (event, path: string, message: string) => mutate(event, path, async () => {
     await createCommit(path, message);
+    return reloadRepository(path);
+  }));
+
+  ipcMain.handle('repo:generate-commit-message', (event, path: string, agent: unknown) => {
+    requireRepository(event, path);
+    if (!isCommitAgent(agent)) throw new Error('Choose a supported commit message agent.');
+    return generateCommitMessage(path, agent);
+  });
+
+  ipcMain.handle('repo:switch-branch', (event, path: string, branch: string, create: boolean) => mutate(event, path, async () => {
+    if (typeof create !== 'boolean') throw new Error('Invalid branch action.');
+    await switchBranch(path, branch, create);
+    return reloadRepository(path);
+  }));
+
+  ipcMain.handle('repo:branch-menu', (event, path: string, branch: string, kind: 'branch' | 'remote') => {
+    const owner = requireWindow(event);
+    if (!hasBranch(requireRepository(event, path), branch, kind)) throw new Error('This branch is no longer in the repository list.');
+    const items: MenuItemConstructorOptions[] = [
+      { id: 'copy-branch-name', label: 'Copy branch name', click: () => clipboard.writeText(branch) },
+    ];
+    if (kind === 'branch') items.push({ id: 'rename-branch', label: 'Rename branch', click: () => {
+      if (!owner.isDestroyed()) owner.webContents.send('repo:rename-requested', path, branch);
+    } });
+    Menu.buildFromTemplate(items).popup({ window: owner });
+  });
+
+  ipcMain.handle('repo:rename-branch', (event, path: string, branch: string, newName: string) => mutate(event, path, async () => {
+    if (!hasBranch(requireRepository(event, path), branch, 'branch')) throw new Error('This branch is no longer in the repository list.');
+    await renameBranch(path, branch, newName);
+    return reloadRepository(path);
+  }));
+
+  ipcMain.handle('repo:sync-branch', (event, path: string, action: RemoteAction, branch: string, remote?: string) => mutate(event, path, async () => {
+    if (action !== 'pull' && action !== 'push') throw new Error('Invalid remote action.');
+    let error: string | undefined;
     try {
-      const repo = await openRepository(path);
-      session = { ...session, tabs: session.tabs.map((tab) => tab.path === path ? { ...tab, repo } : tab) };
-      if (cachedDetails?.path === path) cachedDetails = undefined;
-      return { repo };
-    } catch (error) {
-      return { refreshError: error instanceof Error ? error.message : String(error) };
+      await syncBranch(path, action, branch, remote);
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : String(reason);
     }
+    return { ...await reloadRepository(path), error };
+  }));
+
+  ipcMain.handle('repo:stashes', (event, path: string) => {
+    requireRepository(event, path);
+    return getStashes(path);
+  });
+
+  ipcMain.handle('repo:stash-details', (event, path: string, id: string) => {
+    requireRepository(event, path);
+    return getStashDetails(path, id);
+  });
+
+  ipcMain.handle('repo:stash-diff', (event, path: string, id: string, group: StashGroup, index: number) => {
+    requireRepository(event, path);
+    if (group !== 'staged' && group !== 'unstaged' && group !== 'untracked') throw new Error('Invalid stash change group.');
+    return getStashDiff(path, id, group, index);
+  });
+
+  ipcMain.handle('repo:stash', (event, path: string, action: StashAction) => mutate(event, path, () => {
+    if (!action || (action.kind !== 'save' && action.kind !== 'apply' && action.kind !== 'pop')) throw new Error('Invalid stash action.');
+    return updateStashes(path, action);
   }));
 
   createWindow();

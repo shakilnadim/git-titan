@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
+const { delimiter, join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { _electron } = require('playwright');
 
@@ -41,6 +41,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
   git('commit', '-m', 'Rename roadmap');
   git('merge', '--no-ff', 'feature', '-m', 'Merge feature');
   git('tag', '-a', 'v1.0', '-m', 'First release');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   git('init', '-b', 'master', empty);
 
   const launch = () => _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${profile}`] });
@@ -58,6 +59,28 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
         dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
       }, folder);
       await page.getByRole('button', { name: 'Open repository' }).click();
+    }
+
+    async function chooseBranchAction(branch, id) {
+      await app.evaluate(({ Menu, clipboard }, action) => {
+        const popup = Menu.prototype.popup;
+        const writeText = clipboard.writeText;
+        globalThis.branchMenuResult = new Promise((resolve) => {
+          Menu.prototype.popup = function () {
+            Menu.prototype.popup = popup;
+            let copied = null;
+            clipboard.writeText = (text) => { copied = text; };
+            try {
+              this.getMenuItemById(action).click();
+              resolve({ labels: this.items.map(({ label }) => label), copied });
+            } finally {
+              clipboard.writeText = writeText;
+            }
+          };
+        });
+      }, id);
+      await branch.click({ button: 'right' });
+      return app.evaluate(() => globalThis.branchMenuResult);
     }
 
     await openFolder(fixture);
@@ -100,13 +123,81 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await diff.getByText('+First commit', { exact: true }).waitFor();
     await close.click();
 
+    const references = page.getByRole('complementary', { name: 'Repository references' });
+    const gitError = page.getByRole('alertdialog', { name: 'Git error' });
+    const featureBranch = references.getByRole('button', { name: 'feature', exact: true });
+    const mainBranch = references.getByRole('button', { name: 'main', exact: true });
+    const actions = page.getByRole('group', { name: 'Repository actions' });
+    const newBranch = actions.getByRole('button', { name: 'New branch', exact: true });
+    const tabBar = await page.getByRole('group', { name: 'Open repositories' }).boundingBox();
+    const actionBar = await actions.boundingBox();
+    assert.ok(actionBar.y >= tabBar.y + tabBar.height);
+    for (const name of ['Pull', 'Push', 'Stash', 'New branch']) {
+      await actions.getByRole('button', { name, exact: true }).locator('.action-icon').waitFor();
+    }
+    const branchName = references.getByRole('textbox', { name: 'Branch name' });
+    const createBranch = references.getByRole('button', { name: 'Create', exact: true });
+    const currentBranch = (name) => references.locator('button[aria-current="true"]').getByText(name, { exact: true });
+    const originalHead = git('rev-parse', 'HEAD');
+    await featureBranch.click();
+    assert.equal(git('branch', '--show-current').trim(), 'main');
+    await featureBranch.dblclick();
+    await currentBranch('feature').waitFor();
+    assert.equal(git('branch', '--show-current').trim(), 'feature');
+    assert.equal(await history.getByRole('button', { name: /Add feature notes/ }).getAttribute('aria-pressed'), 'true');
+    await mainBranch.press('Enter');
+    await currentBranch('main').waitFor();
+    await newBranch.click();
+    await branchName.fill('invalid branch');
+    await createBranch.click();
+    await gitError.getByText(/not a valid branch name/).waitFor();
+    await page.keyboard.press('Escape');
+    await gitError.waitFor({ state: 'hidden' });
+    assert.equal(git('branch', '--show-current').trim(), 'main');
+    await branchName.fill('topic/titan');
+    await createBranch.click();
+    await currentBranch('topic/titan').waitFor();
+    assert.equal(git('branch', '--show-current').trim(), 'topic/titan');
+    assert.equal(git('rev-parse', 'HEAD'), originalHead);
+    const topicBranch = references.getByRole('button', { name: 'topic/titan', exact: true });
+    const renameField = references.getByRole('textbox', { name: 'New branch name' });
+    const rename = references.getByRole('button', { name: 'Rename', exact: true });
+    assert.deepEqual(await chooseBranchAction(topicBranch, 'copy-branch-name'), {
+      labels: ['Copy branch name', 'Rename branch'], copied: 'topic/titan',
+    });
+    assert.deepEqual(await chooseBranchAction(references.getByRole('button', { name: 'origin/main', exact: true }), 'copy-branch-name'), {
+      labels: ['Copy branch name'], copied: 'origin/main',
+    });
+    await chooseBranchAction(topicBranch, 'rename-branch');
+    assert.equal(await renameField.inputValue(), 'topic/titan');
+    await renameField.fill('main');
+    await rename.click();
+    await gitError.getByText(/already exists/).waitFor();
+    await gitError.getByRole('button', { name: 'Close' }).click();
+    await renameField.fill('topic/renamed');
+    await rename.click();
+    await currentBranch('topic/renamed').waitFor();
+    assert.equal(git('branch', '--show-current').trim(), 'topic/renamed');
+    assert.equal(git('rev-parse', 'HEAD'), originalHead);
+    assert.equal(await topicBranch.count(), 0);
+    await mainBranch.dblclick();
+    await currentBranch('main').waitFor();
+    await chooseBranchAction(references.getByRole('button', { name: 'topic/renamed', exact: true }), 'rename-branch');
+    await renameField.fill('topic/archive');
+    await rename.click();
+    await references.getByRole('button', { name: 'topic/archive', exact: true }).waitFor();
+    assert.equal(git('branch', '--show-current').trim(), 'main');
+
     const localRow = history.getByRole('button', { name: 'Local Changes' });
     const local = page.getByRole('complementary', { name: 'Local changes' });
     const staged = local.getByRole('region', { name: 'Staged files', exact: true });
     const unstaged = local.getByRole('region', { name: 'Unstaged files', exact: true });
-    await localRow.click();
-    await staged.getByText('No staged changes.').waitFor();
-    await unstaged.getByText('No unstaged changes.').waitFor();
+    await localRow.waitFor({ state: 'hidden' });
+    const outsideEdit = join(repo, 'outside-edit.txt');
+    writeFileSync(outsideEdit, 'A change made outside Git Titan\n');
+    await localRow.waitFor({ timeout: 10_000 });
+    rmSync(outsideEdit);
+    await localRow.waitFor({ state: 'hidden', timeout: 10_000 });
 
     const plan = join(repo, 'plan.txt');
     writeFileSync(plan, 'First commit\nStaged line\n');
@@ -117,6 +208,14 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     git('mv', 'feature notes.txt', 'release notes.txt');
     git('config', 'core.autocrlf', 'true');
     const statusBefore = git('status', '--porcelain=v2', '-z');
+
+    await featureBranch.dblclick();
+    await gitError.getByText(/would be overwritten/).waitFor();
+    await gitError.getByRole('button', { name: 'Close' }).click();
+    await currentBranch('main').waitFor();
+    assert.equal(git('branch', '--show-current').trim(), 'main');
+    assert.equal(git('status', '--porcelain=v2', '-z'), statusBefore);
+    await localRow.click();
 
     await local.getByRole('button', { name: 'Refresh' }).click();
     await staged.locator('button.file').filter({ hasText: 'plan.txt' }).click();
@@ -160,6 +259,10 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await commitButton.click();
     await history.getByRole('button', { name: /Commit staged plan/ }).waitFor();
     await staged.getByText('No staged changes.').waitFor();
+    const committedNotice = local.getByRole('status').filter({ hasText: /^Committed / });
+    await committedNotice.waitFor();
+    await local.getByRole('button', { name: 'Dismiss success message' }).click();
+    await committedNotice.waitFor({ state: 'hidden' });
     assert.equal(git('log', '-1', '--format=%B').trim(), `${title}\n\n${description}`);
     assert.equal(await titleField.inputValue(), '');
     assert.equal(await descriptionField.inputValue(), '');
@@ -172,6 +275,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await unstaged.getByRole('button', { name: 'Stage All', exact: true }).click();
     await unstaged.getByText('No unstaged changes.').waitFor();
     assert.equal(await diff.isVisible(), false);
+    assert.equal(await localRow.isVisible(), true);
     assert.deepEqual(git('diff', '--cached', '--name-only', '-z').split('\0').filter(Boolean), ['a local.txt', 'plan.txt', 'untracked file.txt']);
     assert.equal(git('rev-parse', 'HEAD'), headBeforeStageAll);
 
@@ -192,8 +296,15 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
 
     await openFolder(empty);
     await history.getByText('This repository has no commits yet.').waitFor();
-    const references = page.getByRole('complementary', { name: 'Repository references' });
     await references.locator('[aria-current="true"]').getByText('master', { exact: true }).waitFor();
+    await newBranch.click();
+    await branchName.fill('first-work');
+    await createBranch.click();
+    await references.locator('[aria-current="true"]').getByText('first-work', { exact: true }).waitFor();
+    await chooseBranchAction(references.getByRole('button', { name: /first-work/ }), 'rename-branch');
+    await renameField.fill('initial-work');
+    await rename.click();
+    await references.locator('[aria-current="true"]').getByText('initial-work', { exact: true }).waitFor();
     writeFileSync(join(empty, 'initial.txt'), 'Awaiting first commit\n');
     execFileSync('git', ['-C', empty, 'config', 'user.name', 'Titan Test']);
     execFileSync('git', ['-C', empty, 'config', 'user.email', 'titan@example.test']);
@@ -215,6 +326,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await commitButton.click();
     await history.getByRole('button', { name: /Initial commit from Git Titan/ }).waitFor();
     await staged.getByText('No staged changes.').waitFor();
+    await localRow.waitFor({ state: 'hidden' });
     assert.equal(execFileSync('git', ['-C', empty, 'log', '-1', '--format=%B'], { encoding: 'utf8' }).trim(), 'Initial commit from Git Titan');
     const tabs = page.getByRole('group', { name: 'Open repositories' });
     await tabs.getByRole('button', { name: 'sample repo', exact: true }).click();
@@ -254,5 +366,307 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await page.getByRole('heading', { name: 'Open a repository' }).waitFor();
   } finally {
     await unavailable.close();
+  }
+});
+
+test('publish, push and fast-forward pull through local Git remotes', { timeout: 60_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-sync-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'worktree');
+  const origin = join(fixture, 'origin.git');
+  const backup = join(fixture, 'backup.git');
+  const peer = join(fixture, 'peer');
+  const profile = join(fixture, 'profile');
+  mkdirSync(profile);
+
+  function git(folder, ...args) {
+    return execFileSync('git', ['-C', folder, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+
+  function commit(folder, filename, subject) {
+    writeFileSync(join(folder, filename), `${subject}\n`);
+    git(folder, 'add', '--', filename);
+    git(folder, '-c', 'user.name=Titan Test', '-c', 'user.email=titan@example.test', '-c', 'commit.gpgsign=false', 'commit', '--message', subject);
+    return git(folder, 'rev-parse', 'HEAD');
+  }
+
+  git(fixture, 'init', '-b', 'main', repo);
+  git(fixture, 'init', '--bare', '-b', 'main', origin);
+  git(fixture, 'init', '--bare', '-b', 'main', backup);
+  git(repo, 'config', 'core.autocrlf', 'false');
+  git(repo, 'remote', 'add', 'origin', origin);
+  git(repo, 'remote', 'add', 'backup', backup);
+  const initial = commit(repo, 'start.txt', 'Start remote workflow');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${profile}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository' }).click();
+    const actions = page.getByRole('group', { name: 'Remote actions' });
+    const pull = actions.getByRole('button', { name: 'Pull', exact: true });
+    const push = actions.getByRole('button', { name: 'Push', exact: true });
+    const history = page.getByRole('region', { name: 'Commit history' });
+    const alert = page.getByRole('alert');
+
+    await pull.click();
+    await alert.filter({ hasText: 'needs an upstream' }).waitFor();
+    await push.click();
+    const setup = page.getByRole('form', { name: 'Push to a remote' });
+    await setup.getByRole('combobox', { name: 'Remote' }).selectOption('backup');
+    await setup.getByRole('button', { name: 'Push and set upstream' }).click();
+    await page.getByRole('status').filter({ hasText: 'Push complete.' }).waitFor();
+    assert.equal(git(repo, 'config', '--get', 'branch.main.remote').trim(), 'backup');
+    assert.equal(git(backup, 'rev-parse', 'refs/heads/main'), initial);
+    assert.equal(git(origin, 'for-each-ref', '--format=%(refname)', 'refs/heads'), '');
+
+    git(fixture, 'clone', backup, peer);
+    const incoming = commit(peer, 'incoming.txt', 'Pull this commit');
+    git(peer, 'push', 'origin', 'main');
+    await pull.click();
+    const pulledNotice = page.getByRole('status').filter({ hasText: 'Pull complete.' });
+    await pulledNotice.waitFor();
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), incoming);
+    await history.getByRole('button', { name: /Pull this commit/ }).waitFor();
+    await pulledNotice.waitFor({ state: 'hidden', timeout: 9_000 });
+
+    const outgoing = commit(repo, 'outgoing.txt', 'Push this commit');
+    await push.click();
+    await page.getByRole('status').filter({ hasText: 'Push complete.' }).waitFor();
+    assert.equal(git(backup, 'rev-parse', 'refs/heads/main'), outgoing);
+
+    git(peer, 'pull', '--ff-only');
+    const remoteHead = commit(peer, 'remote.txt', 'Remote side of divergence');
+    git(peer, 'push', 'origin', 'main');
+    const localHead = commit(repo, 'local.txt', 'Local side of divergence');
+    git(repo, 'config', 'pull.rebase', 'true');
+    await pull.click();
+    await alert.filter({ hasText: /fast-forward/i }).waitFor();
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), localHead);
+    await history.getByRole('button', { name: /Remote side of divergence/ }).waitFor();
+    await push.click();
+    await alert.filter({ hasText: /non-fast-forward|fetch first/i }).waitFor();
+    assert.equal(git(backup, 'rev-parse', 'refs/heads/main'), remoteHead);
+  } finally {
+    await app.close();
+  }
+});
+
+test('save, apply and pop stashes from References', { timeout: 60_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-stash-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'worktree');
+  const profile = join(fixture, 'profile');
+  mkdirSync(repo);
+  mkdirSync(profile);
+
+  function git(...args) {
+    return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+
+  git('init', '-b', 'main');
+  git('config', 'core.autocrlf', 'false');
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'commit.gpgsign', 'false');
+  const tracked = join(repo, 'tracked.txt');
+  writeFileSync(tracked, 'Original\n');
+  git('add', '--', 'tracked.txt');
+  git('commit', '-m', 'Stash test base');
+  writeFileSync(tracked, 'Original\nStaged edit\n');
+  git('add', '--', 'tracked.txt');
+  writeFileSync(tracked, 'Original\nStaged edit\nUnstaged edit\n');
+  writeFileSync(join(repo, 'untracked.txt'), 'Untracked edit\n');
+  const originalStatus = git('status', '--porcelain=v2', '-z');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${profile}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    const open = page.getByRole('button', { name: 'Open repository' });
+    await open.click();
+    const history = page.getByRole('region', { name: 'Commit history' });
+    const local = page.getByRole('complementary', { name: 'Local changes' });
+    const stash = page.getByRole('group', { name: 'Repository actions' }).getByRole('button', { name: 'Stash', exact: true });
+    const stashSection = page.locator('.stash-section');
+    const stashDetails = page.getByRole('complementary', { name: 'Stash details' });
+    const diff = page.getByRole('region', { name: 'Diff viewer' });
+    const closeDiff = diff.getByRole('button', { name: 'Close diff' });
+    const localRow = history.getByRole('button', { name: 'Local Changes' });
+    const stashMessage = page.getByRole('textbox', { name: 'Stash message (optional)' });
+    const includeUntracked = page.getByRole('checkbox', { name: 'Include untracked files' });
+    const save = page.getByRole('button', { name: 'Save stash' });
+    const notify = (message) => page.getByRole('status').filter({ hasText: message });
+
+    await localRow.click();
+    const headers = await history.getByText('Graph', { exact: true }).boundingBox();
+    const localBounds = await localRow.boundingBox();
+    assert.ok(headers.y + headers.height < localBounds.y);
+    await page.locator('.stash-section > summary').click();
+    await stash.click();
+    await stashMessage.fill('Save everything');
+    await includeUntracked.check();
+    await save.click();
+    await notify('Changes stashed.').waitFor();
+    await local.getByText('No staged changes.').waitFor();
+    await local.getByText('No unstaged changes.').waitFor();
+    await localRow.waitFor({ state: 'hidden' });
+    assert.equal(git('status', '--porcelain=v2', '-z'), '');
+    assert.equal(readFileSync(tracked, 'utf8'), 'Original\n');
+    const sidebarStash = stashSection.getByRole('button', { name: /On main: Save everything/ });
+    const graphStash = history.getByRole('button', { name: /On main: Save everything/ });
+    await sidebarStash.click();
+    assert.equal(await graphStash.getAttribute('aria-pressed'), 'true');
+    assert.equal(await sidebarStash.getAttribute('aria-pressed'), 'true');
+    const stashBounds = await graphStash.boundingBox();
+    assert.ok(headers.y + headers.height < stashBounds.y);
+
+    await stashDetails.getByRole('region', { name: 'Staged files', exact: true }).getByRole('button', { name: /tracked.txt/ }).click();
+    await diff.getByText('+Staged edit', { exact: true }).waitFor();
+    assert.equal(await diff.getByText('+Unstaged edit', { exact: true }).count(), 0);
+    await closeDiff.click();
+    await stashDetails.getByRole('region', { name: 'Unstaged files', exact: true }).getByRole('button', { name: /tracked.txt/ }).click();
+    await diff.getByText('+Unstaged edit', { exact: true }).waitFor();
+    await closeDiff.click();
+    await stashDetails.getByRole('region', { name: 'Untracked files', exact: true }).getByRole('button', { name: /untracked.txt/ }).click();
+    await diff.getByText('+Untracked edit', { exact: true }).waitFor();
+    await closeDiff.click();
+    await history.getByRole('button', { name: /Stash test base/ }).click();
+    await graphStash.click();
+    assert.equal(await sidebarStash.getAttribute('aria-pressed'), 'true');
+
+    await open.click();
+    await open.waitFor();
+    assert.equal(await history.locator('.commit-row').count(), 1);
+    await page.getByRole('button', { name: 'Apply stash@{0}' }).click();
+    await notify('Stash applied.').waitFor();
+    assert.equal(git('status', '--porcelain=v2', '-z'), originalStatus);
+    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
+    await localRow.click();
+    await local.getByRole('button', { name: 'Unstage tracked.txt' }).waitFor();
+
+    await stash.click();
+    await stashMessage.fill('Save tracked files');
+    assert.equal(await includeUntracked.isChecked(), false);
+    await save.click();
+    await notify('Changes stashed.').waitFor();
+    assert.equal(git('status', '--porcelain'), '?? untracked.txt\n');
+    await history.getByRole('button', { name: /Save tracked files/ }).click();
+    await page.getByRole('button', { name: 'Pop stash@{0}' }).click();
+    await notify('Stash popped.').waitFor();
+    assert.equal(await localRow.getAttribute('aria-pressed'), 'true');
+    assert.equal(git('status', '--porcelain=v2', '-z'), originalStatus);
+    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
+    await local.getByRole('button', { name: 'Unstage tracked.txt' }).waitFor();
+    await page.getByRole('button', { name: 'Pop stash@{0}' }).click();
+    const dialog = page.getByRole('alertdialog', { name: 'Git error' });
+    await dialog.waitFor();
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    assert.equal(await stashSection.getByRole('alert').count(), 0);
+    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
+  } finally {
+    await app.close();
+  }
+});
+
+test('generate editable commit messages with each installed CLI command', { timeout: 60_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-agents-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  const profile = join(fixture, 'profile');
+  const shims = join(fixture, 'bin');
+  const runner = join(fixture, 'agent.cjs');
+  mkdirSync(profile);
+  mkdirSync(shims);
+  execFileSync('git', ['init', '-qb', 'main', repo]);
+  const modified = join(repo, 'feature.txt');
+  writeFileSync(modified, 'STAGED_EDIT @example\n');
+  execFileSync('git', ['-C', repo, '-c', 'core.autocrlf=false', 'add', 'feature.txt']);
+  writeFileSync(modified, 'STAGED_EDIT @example\nUNSTAGED_ONLY\n');
+  writeFileSync(join(repo, 'untracked.txt'), 'UNTRACKED_ONLY\n');
+  const status = () => execFileSync('git', ['-C', repo, 'status', '--porcelain=v2', '-z'], { encoding: 'utf8' });
+  const before = status();
+
+  writeFileSync(runner, String.raw`
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const [agent, ...args] = process.argv.slice(2);
+if (agent === 'codex' && args[0] === '--version') {
+  console.log('codex-cli 999.0.0');
+  process.exit(0);
+}
+if (fs.existsSync(process.env.TITAN_TEST_AGENT_FAILURE)) {
+  console.error('GitHub Copilot CLI was not found.');
+  process.exit(1);
+}
+const prompt = fs.readFileSync(0, 'utf8');
+assert.match(prompt, /STAGED_EDIT/);
+assert.match(prompt, /\\u0040example/);
+assert.doesNotMatch(prompt, /UNSTAGED_ONLY|UNTRACKED_ONLY/);
+assert.deepEqual(fs.readdirSync(process.cwd()), []);
+const draft = JSON.stringify({ title: 'Draft from ' + agent, description: 'Summarize the staged edit.' });
+if (agent === 'codex') {
+  assert.ok(args.includes('--json'));
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: draft } }));
+} else {
+  if (agent === 'claude') assert.equal(args[args.indexOf('--tools') + 1], '');
+  if (agent === 'copilot') assert.ok(args.includes('--available-tools=ask_user'));
+  console.log(draft);
+}
+`);
+  for (const name of ['codex', 'claude', 'copilot']) {
+    if (process.platform === 'win32') {
+      writeFileSync(join(shims, `${name}.cmd`), `@"%TITAN_TEST_NODE%" "%TITAN_TEST_AGENT_SCRIPT%" ${name} %*\r\n`);
+    } else {
+      writeFileSync(join(shims, name), `#!/bin/sh\nexec "$TITAN_TEST_NODE" "$TITAN_TEST_AGENT_SCRIPT" ${name} "$@"\n`, { mode: 0o700 });
+    }
+  }
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^path$/i.test(key)));
+  env.PATH = [shims, process.env.PATH].join(delimiter);
+  if (process.platform === 'win32') {
+    const olderCodex = join(fixture, 'older codex');
+    mkdirSync(olderCodex);
+    writeFileSync(join(olderCodex, 'codex.cmd'), [
+      '@if "%~1"=="--version" (echo codex-cli 0.130.0-alpha.5& exit /b 0)',
+      '@echo failed to load models cache: unknown variant max 1>&2',
+      '@exit /b 1',
+    ].join('\r\n'));
+    env.PATH = [olderCodex, env.PATH].join(delimiter);
+  }
+  env.TITAN_TEST_NODE = process.execPath;
+  env.TITAN_TEST_AGENT_SCRIPT = runner;
+  env.TITAN_TEST_AGENT_FAILURE = join(fixture, 'agent-failure');
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${profile}`], env });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository' }).click();
+    await page.getByRole('button', { name: 'Local Changes', exact: true }).click();
+    const local = page.getByRole('complementary', { name: 'Local changes' });
+    const selector = local.getByRole('combobox', { name: 'Commit message agent' });
+    const title = local.getByRole('textbox', { name: 'Commit title' });
+    const description = local.getByRole('textbox', { name: 'Description (optional)' });
+    for (const agent of ['codex', 'claude', 'copilot']) {
+      await selector.selectOption(agent);
+      await local.getByRole('button', { name: 'Generate message' }).click();
+      await page.waitForFunction((value) => document.querySelector('.commit-form input[type=text]')?.value === value, `Draft from ${agent}`);
+      assert.equal(await description.inputValue(), 'Summarize the staged edit.');
+    }
+    await title.fill('My edited commit title');
+    writeFileSync(env.TITAN_TEST_AGENT_FAILURE, '');
+    await local.getByRole('button', { name: 'Generate message' }).click();
+    const popup = page.getByRole('alertdialog', { name: 'Git error' });
+    await popup.getByText(/Install GitHub Copilot CLI/).waitFor();
+    await popup.getByRole('button', { name: 'Close' }).click();
+    assert.equal(await title.inputValue(), 'My edited commit title');
+    assert.equal(status(), before);
+  } finally {
+    await app.close();
   }
 });
