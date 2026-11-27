@@ -6,6 +6,75 @@ const { delimiter, join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { _electron } = require('playwright');
 
+test('open, edit and restore a WSL repository tab', { timeout: 60_000 }, async (t) => {
+  if (process.platform !== 'win32') return t.skip('WSL is a Windows feature.');
+  const wsl = (...args) => execFileSync('wsl.exe', ['--cd', '/', '--exec', ...args], {
+    encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trimEnd();
+  let defaultFolder;
+  try {
+    wsl('git', '--version');
+    defaultFolder = execFileSync('wsl.exe', ['--cd', '~', '--exec', 'wslpath', '-w', '.'], {
+      encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'],
+    }).trimEnd();
+  } catch {
+    return t.skip('The default WSL distro with Git is unavailable.');
+  }
+  const root = wsl('mktemp', '-d', '/tmp/git-titan-wsl.XXXXXXXX');
+  assert.match(root, /^\/tmp\/git-titan-wsl\.[A-Za-z0-9]+$/);
+  t.after(() => wsl('rm', '-r', '--', root));
+  const profile = mkdtempSync(join(tmpdir(), 'git-titan-wsl-profile-'));
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
+  const repo = `${root}/Ubuntu project`;
+  const git = (...args) => wsl('git', '-C', repo, ...args);
+  wsl('mkdir', '--', repo);
+  git('init', '-qb', 'main');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'commit.gpgsign', 'false');
+  const unc = wsl('wslpath', '-w', repo);
+  writeFileSync(join(unc, 'notes with space.txt'), 'Saved in the Linux filesystem\n');
+
+  const launch = () => _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${profile}`] });
+  const app = await launch();
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, folder) => {
+      dialog.showOpenDialog = async (_owner, options) => {
+        globalThis.wslPickerOptions = options;
+        return { canceled: false, filePaths: [folder] };
+      };
+    }, unc.replace(/^\\\\wsl\.localhost\\/i, '\\\\wsl$\\'));
+    await page.getByRole('button', { name: 'Open WSL repository', exact: true }).click();
+    const badge = page.getByText('WSL', { exact: true });
+    const error = page.getByRole('alert');
+    await badge.or(error).waitFor();
+    assert.equal(await error.isVisible(), false, await error.allTextContents());
+    const picker = await app.evaluate(() => globalThis.wslPickerOptions);
+    assert.equal(picker.defaultPath, defaultFolder);
+    await page.getByRole('button', { name: 'Local Changes', exact: true }).click();
+    const local = page.getByRole('complementary', { name: 'Local changes' });
+    await local.getByRole('button', { name: /notes with space\.txt/ }).first().click();
+    await page.getByRole('region', { name: 'Diff viewer' }).getByText('+Saved in the Linux filesystem', { exact: true }).waitFor();
+    await local.getByRole('button', { name: 'Stage notes with space.txt', exact: true }).click();
+    await local.getByRole('textbox', { name: 'Commit title' }).fill('Commit from Ubuntu');
+    await local.getByRole('button', { name: 'Commit', exact: true }).click();
+    await page.getByRole('button', { name: /Commit from Ubuntu/ }).waitFor();
+    assert.equal(git('log', '-1', '--format=%s'), 'Commit from Ubuntu');
+    assert.equal(git('status', '--porcelain'), '');
+  } finally {
+    await app.close();
+  }
+  const restarted = await launch();
+  try {
+    const page = await restarted.firstWindow();
+    await page.getByText('WSL', { exact: true }).waitFor();
+    await page.getByRole('button', { name: /Commit from Ubuntu/ }).waitFor();
+  } finally {
+    await restarted.close();
+  }
+});
+
 test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-conflicts-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
@@ -23,27 +92,58 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
   git('config', 'user.name', 'Titan Test');
   git('config', 'core.autocrlf', 'false');
   git('config', 'commit.gpgsign', 'false');
-  for (const name of ['both.txt', 'manual.txt', 'remove.txt']) write(name, 'Base content');
+  git('config', 'merge.conflictStyle', 'diff3');
+  const separated = (...lines) => lines.join('\nKeep 1\nKeep 2\nKeep 3\nKeep 4\nKeep 5\nKeep 6\n');
+  const resolvedManual = separated('Current one', 'Incoming two', 'Current three\nIncoming three\nReviewed');
+  write('both.txt', 'Base content');
+  write('remove.txt', 'Base content');
+  write('manual.txt', separated('Base one', 'Base two', 'Base three'));
+  write('.gitattributes', 'manual.txt conflict-marker-size=10');
   commit('Common ancestor');
   git('switch', '-c', 'feature');
   write('both.txt', 'Incoming content');
-  write('manual.txt', 'Incoming edit');
+  write('manual.txt', separated('Incoming one', 'Incoming two', 'Incoming three'));
   git('rm', 'remove.txt');
   const incoming = commit('Feature changes');
   git('switch', '-c', 'abort-example');
   write('manual.txt', 'Changes to abort');
   const abortExample = commit('Change the manual file again');
   git('switch', 'main');
-  for (const name of ['both.txt', 'manual.txt', 'remove.txt']) write(name, 'Current content');
+  for (const name of ['both.txt', 'remove.txt']) write(name, 'Current content');
+  write('manual.txt', separated('Current one', 'Current two', 'Current three'));
   const current = commit('Main changes');
+  git('remote', 'add', 'github', 'https://github.com/example/fixture.git');
 
   const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
   try {
     const page = await app.firstWindow();
-    await app.evaluate(({ dialog }, path) => {
+    await app.evaluate(({ dialog, ipcMain }, { path, commitId, sourceCommitId }) => {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-    }, repo);
+      ipcMain.removeHandler('repo:pull-request-sources');
+      ipcMain.handle('repo:pull-request-sources', () => [
+        { commitId, sourceCommitId, branch: 'topic/hosted', number: 42, repository: 'example/fixture' },
+      ]);
+    }, { path: repo, commitId: current, sourceCommitId: incoming });
     await page.getByRole('button', { name: 'Open repository' }).click();
+    const hostedSource = page.getByText('From topic/hosted', { exact: true });
+    await hostedSource.waitFor();
+    await page.getByText('Source link', { exact: true }).waitFor();
+    assert.match(await hostedSource.getAttribute('title'), new RegExp(`Source commit ${incoming.slice(0, 7)}`));
+    async function verifyDashedLink(commitId) {
+      await page.waitForFunction((id) => {
+        const canvas = document.querySelector(`[data-commit-id="${id}"] canvas`);
+        if (!canvas) return false;
+        const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+        for (let index = 0; index < data.length; index += 4) {
+          if (data[index + 3] > 60 && Math.abs(data[index] - 120) <= 2 &&
+            Math.abs(data[index + 1] - 130) <= 2 && Math.abs(data[index + 2] - 140) <= 2) return true;
+        }
+        return false;
+      }, commitId);
+    }
+    await verifyDashedLink(current);
+    await verifyDashedLink(incoming);
+    await page.getByRole('complementary', { name: 'Commit details' }).getByText('PR #42 from topic/hosted', { exact: true }).waitFor();
     const references = page.getByRole('complementary', { name: 'Repository references' });
     const branch = (name) => references.getByRole('button', { name, exact: true });
     const merge = page.getByRole('dialog', { name: 'Merge branches' });
@@ -73,14 +173,26 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
 
     const resolvedFile = resolver.getByRole('textbox', { name: 'Resolved file' });
     await resolvedFile.waitFor();
-    assert.match(await resolvedFile.inputValue(), /<<<<<<< HEAD/);
+    assert.match(await resolvedFile.inputValue(), /^<{10} HEAD/m);
+    await resolver.getByText('3 conflict blocks remaining', { exact: true }).waitFor();
+    const saveResolution = resolver.getByRole('button', { name: 'Save and stage resolution' });
+    assert.equal(await saveResolution.isDisabled(), true);
     await resolver.getByRole('button', { name: 'Stage external edits' }).click();
     await popup.getByText(/Remove the conflict markers/).waitFor();
     await popup.getByRole('button', { name: 'Close' }).click();
-    await resolvedFile.fill('Current and incoming combined\n');
-    await resolver.getByRole('button', { name: 'Save and stage resolution' }).click();
+    const conflictBlocks = resolver.getByRole('region', { name: /^Conflict at line / });
+    await conflictBlocks.first().getByRole('button', { name: 'Accept current' }).click();
+    await resolver.getByText('2 conflict blocks remaining', { exact: true }).waitFor();
+    await conflictBlocks.first().getByRole('button', { name: 'Accept incoming' }).click();
+    await resolver.getByText('1 conflict block remaining', { exact: true }).waitFor();
+    await conflictBlocks.first().getByRole('button', { name: 'Accept both' }).click();
+    await resolver.getByText('No conflict markers in the draft', { exact: true }).waitFor();
+    assert.equal(await resolvedFile.inputValue(), `${separated('Current one', 'Incoming two', 'Current three\nIncoming three')}\n`);
+    assert.match(git('ls-files', '--unmerged', '--', 'manual.txt'), /manual\.txt/);
+    await resolvedFile.fill(`${resolvedManual}\n`);
+    await saveResolution.click();
     await indicator('1 merge conflict').waitFor();
-    assert.equal(git('show', ':manual.txt'), 'Current and incoming combined');
+    assert.equal(git('show', ':manual.txt'), resolvedManual);
 
     await resolver.getByRole('button', { name: 'Accept incoming deletion' }).click();
     await indicator('Merge ready to commit').waitFor();
@@ -114,8 +226,8 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     assert.equal(await popup.isVisible(), false, await popup.allTextContents());
     await indicator('Abort merge').waitFor({ state: 'hidden' });
     assert.equal(git('rev-parse', 'HEAD'), beforeAbort);
-    assert.equal(git('show', ':manual.txt'), 'Current and incoming combined');
-    assert.equal(readFileSync(join(repo, 'manual.txt'), 'utf8'), 'Current and incoming combined\n');
+    assert.equal(git('show', ':manual.txt'), resolvedManual);
+    assert.equal(readFileSync(join(repo, 'manual.txt'), 'utf8'), `${resolvedManual}\n`);
     assert.equal(git('status', '--porcelain'), '?? scratch.txt');
 
     await branch('abort-example').dragTo(branch('main'));
@@ -128,6 +240,37 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     assert.equal(await popup.isVisible(), false, await popup.allTextContents());
     await indicator('1 merge conflict').waitFor({ state: 'hidden' });
     assert.equal(git('rev-parse', 'HEAD'), beforeAbort);
+    assert.equal(git('status', '--porcelain'), '?? scratch.txt');
+
+    async function startSquash() {
+      await branch('abort-example').dragTo(branch('main'));
+      await merge.getByRole('button', { name: 'Squash merge', exact: true }).click();
+      await popup.getByText(/This merge has conflicts/).waitFor();
+      await popup.getByRole('button', { name: 'Close' }).click();
+    }
+    await startSquash();
+    await indicator('Abort merge').click();
+    await abort.getByRole('button', { name: 'Abort merge', exact: true }).click();
+    await abortedNotice.or(popup).waitFor();
+    assert.equal(await popup.isVisible(), false, await popup.allTextContents());
+    await indicator('1 merge conflict').waitFor({ state: 'hidden' });
+    assert.equal(git('rev-parse', 'HEAD'), beforeAbort);
+    assert.equal(git('status', '--porcelain'), '?? scratch.txt');
+
+    await startSquash();
+    await indicator('1 merge conflict').click();
+    await resolver.getByRole('button', { name: 'Use incoming version' }).click();
+    await indicator('Squash ready to commit').waitFor();
+    await local.getByRole('textbox', { name: 'Commit title' }).fill('Squash from abort example');
+    await local.getByRole('button', { name: 'Commit squash', exact: true }).click();
+    const localSource = page.getByText('Squashed from abort-example', { exact: true }).first();
+    await localSource.waitFor();
+    assert.match(await localSource.getAttribute('title'), new RegExp(`Source commit ${abortExample.slice(0, 7)}`));
+    await verifyDashedLink(git('rev-parse', 'HEAD'));
+    await indicator('Squash ready to commit').waitFor({ state: 'hidden' });
+    assert.equal(git('show', '-s', '--format=%P', 'HEAD'), beforeAbort);
+    assert.match(git('show', '-s', '--format=%B', 'HEAD'), /Git-Titan-Squash-Source: abort-example/);
+    assert.match(git('show', '-s', '--format=%B', 'HEAD'), new RegExp(`Git-Titan-Squash-Source-Commit: ${abortExample}`));
     assert.equal(git('status', '--porcelain'), '?? scratch.txt');
   } finally {
     await app.close();
@@ -170,6 +313,8 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
   git('merge', '--no-ff', 'feature', '-m', 'Merge feature');
   git('tag', '-a', 'v1.0', '-m', 'First release');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('update-ref', 'refs/remotes/backup/main', 'HEAD');
+  git('update-ref', 'refs/remotes/origin/feature', 'HEAD~2');
   git('init', '-b', 'master', empty);
 
   const launch = () => _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${profile}`] });
@@ -218,6 +363,20 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     const merge = history.getByRole('button', { name: /Merge feature/ });
     await merge.click();
     assert.equal(await history.locator('.commit-row').count(), 4);
+    const mainBadge = merge.locator('.branch-badge');
+    assert.equal(await mainBadge.count(), 1);
+    assert.equal(await mainBadge.innerText(), 'main');
+    assert.match(await mainBadge.getAttribute('title'), /Local main · Remote backup\/main, origin\/main/);
+    assert.equal(await mainBadge.getByRole('img', { name: 'Local branch' }).count(), 1);
+    assert.equal(await mainBadge.getByRole('img', { name: 'Remote branch' }).count(), 1);
+    const localFeatureBadge = history.getByRole('button', { name: /Add feature notes/ }).locator('.branch-badge');
+    const remoteFeatureBadge = history.getByRole('button', { name: /Start roadmap/ }).locator('.branch-badge');
+    assert.equal(await localFeatureBadge.innerText(), 'feature');
+    assert.equal(await localFeatureBadge.getByRole('img', { name: 'Local branch' }).count(), 1);
+    assert.equal(await localFeatureBadge.getByRole('img', { name: 'Remote branch' }).count(), 0);
+    assert.equal(await remoteFeatureBadge.innerText(), 'feature');
+    assert.equal(await remoteFeatureBadge.getByRole('img', { name: 'Local branch' }).count(), 0);
+    assert.equal(await remoteFeatureBadge.getByRole('img', { name: 'Remote branch' }).count(), 1);
     assert.equal(await merge.locator('canvas').evaluate((canvas) => {
       const x = Math.round(32 * devicePixelRatio);
       const y = canvas.height - 2;
@@ -294,7 +453,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
       labels: ['Copy branch name', 'Rename branch'], copied: 'topic/titan',
     });
     assert.deepEqual(await chooseBranchAction(references.getByRole('button', { name: 'origin/main', exact: true }), 'copy-branch-name'), {
-      labels: ['Copy branch name'], copied: 'origin/main',
+      labels: ['Copy branch name', 'Delete remote branch…'], copied: 'origin/main',
     });
     await chooseBranchAction(topicBranch, 'rename-branch');
     assert.equal(await renameField.inputValue(), 'topic/titan');
@@ -497,7 +656,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
   }
 });
 
-test('publish, push and fast-forward pull through local Git remotes', { timeout: 60_000 }, async (t) => {
+test('publish, push, pull and delete branches through local Git remotes', { timeout: 60_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-sync-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const repo = join(fixture, 'worktree');
@@ -549,6 +708,12 @@ test('publish, push and fast-forward pull through local Git remotes', { timeout:
     assert.equal(git(repo, 'config', '--get', 'branch.main.remote').trim(), 'backup');
     assert.equal(git(backup, 'rev-parse', 'refs/heads/main'), initial);
     assert.equal(git(origin, 'for-each-ref', '--format=%(refname)', 'refs/heads'), '');
+    git(repo, 'branch', 'obsolete');
+    git(repo, 'config', 'remote.origin.fetch', '+refs/heads/obsolete:refs/remotes/origin/obsolete');
+    git(repo, 'config', '--add', 'remote.origin.fetch', '+refs/heads/obsolete:refs/remotes/origin/cleanup');
+    git(repo, 'push', 'origin', 'refs/heads/obsolete');
+    git(repo, 'push', 'backup', 'refs/heads/obsolete');
+    git(repo, 'fetch', 'origin');
 
     git(fixture, 'clone', backup, peer);
     const incoming = commit(peer, 'incoming.txt', 'Pull this commit');
@@ -577,6 +742,44 @@ test('publish, push and fast-forward pull through local Git remotes', { timeout:
     await push.click();
     await alert.filter({ hasText: /non-fast-forward|fetch first/i }).waitFor();
     assert.equal(git(backup, 'rev-parse', 'refs/heads/main'), remoteHead);
+
+    const refs = page.getByRole('complementary', { name: 'Repository references' });
+    const remoteBranch = refs.getByRole('button', { name: 'origin/cleanup', exact: true });
+    const confirmation = page.getByRole('dialog', { name: 'Delete remote branch?' });
+    const gitError = page.getByRole('alertdialog', { name: 'Git error' });
+    async function requestDeletion() {
+      await app.evaluate(({ Menu }) => {
+        const popup = Menu.prototype.popup;
+        Menu.prototype.popup = function () {
+          Menu.prototype.popup = popup;
+          this.getMenuItemById('delete-remote-branch').click();
+        };
+      });
+      await remoteBranch.click({ button: 'right' });
+      await confirmation.or(gitError).waitFor();
+      assert.equal(await gitError.isVisible(), false, await gitError.allTextContents());
+      await confirmation.getByText('Delete obsolete from remote origin?', { exact: true }).waitFor();
+    }
+    await requestDeletion();
+    await confirmation.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(git(origin, 'rev-parse', 'refs/heads/obsolete'), initial);
+
+    await requestDeletion();
+    git(peer, 'push', origin, 'main:refs/heads/obsolete');
+    await confirmation.getByRole('button', { name: 'Delete branch' }).click();
+    await gitError.getByText(/stale info/).waitFor();
+    await gitError.getByRole('button', { name: 'Close' }).click();
+    assert.equal(git(origin, 'rev-parse', 'refs/heads/obsolete'), remoteHead);
+
+    git(repo, 'fetch', 'origin');
+    await requestDeletion();
+    await confirmation.getByRole('button', { name: 'Delete branch' }).click();
+    await page.getByRole('status').filter({ hasText: 'Deleted origin/cleanup.' }).waitFor();
+    await remoteBranch.waitFor({ state: 'hidden' });
+    assert.equal(git(origin, 'for-each-ref', '--format=%(refname)', 'refs/heads/obsolete'), '');
+    assert.equal(git(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/'), '');
+    assert.equal(git(repo, 'rev-parse', 'refs/heads/obsolete'), initial);
+    assert.equal(git(backup, 'rev-parse', 'refs/heads/obsolete'), initial);
   } finally {
     await app.close();
   }

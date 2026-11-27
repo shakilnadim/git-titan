@@ -1,7 +1,8 @@
 import { Activity, useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
 import { createRoot } from 'react-dom/client';
+import { scanConflictBlocks, type ConflictBlock } from './conflicts';
 import { laneWidth, layoutGraph, rowHeight, type GraphRow } from './graph';
-import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, Ref, RemoteAction, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
+import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, PullRequestSource, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
 import './style.css';
 
 const colors = ['#96d8a2', '#87b8f5', '#d4a4fa', '#efb479', '#70cecb', '#ec91a8'];
@@ -23,6 +24,8 @@ type StashControls = {
 type SyncStatus = { branch: string; running?: RemoteAction; error?: string; feedback?: SuccessNotice };
 type RepositoryForm = { mode: 'create'; name: string } | { mode: 'rename'; oldName: string; name: string } | { mode: 'stash' };
 type BranchMerge = { source: string; destination: string; currentBranch: string };
+type HistoryBadge = { kind: 'tag'; name: string } | { kind: 'branch'; name: string; local: boolean; remotes: string[] };
+type PendingAbort = { expected: string; squash: boolean };
 const branchDragType = 'application/x-git-titan-branch';
 const stashGroups = [{ group: 'staged', label: 'Staged' }, { group: 'unstaged', label: 'Unstaged' }, { group: 'untracked', label: 'Untracked' }] as const;
 
@@ -96,6 +99,24 @@ function GraphCell({ row, width }: { row: GraphRow; width: number }) {
     ctx.lineWidth = 1.6;
     const x = (lane: number) => 15 + lane * laneWidth;
     const middle = rowHeight / 2;
+
+    ctx.strokeStyle = '#78828c';
+    ctx.setLineDash([3, 4]);
+    for (const link of row.sourceLinks) {
+      ctx.beginPath();
+      if (link.position === 'start') {
+        ctx.moveTo(x(row.lane) + 5, middle);
+        ctx.bezierCurveTo(link.x, middle, link.x, middle + 4, link.x, rowHeight);
+      } else if (link.position === 'end') {
+        ctx.moveTo(link.x, 0);
+        ctx.bezierCurveTo(link.x, middle - 4, link.x, middle, x(row.lane) + 5, middle);
+      } else {
+        ctx.moveTo(link.x, 0);
+        ctx.lineTo(link.x, rowHeight);
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
 
     for (const edge of row.edges) {
       ctx.strokeStyle = colors[edge.color % colors.length];
@@ -211,7 +232,8 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
   const branchName = form?.name ?? '';
   const [busy, setBusy] = useState(false);
   const [merge, setMerge] = useState<BranchMerge>();
-  const [mergeFeedback, setMergeFeedback] = useState<SuccessNotice>();
+  const [branchFeedback, setBranchFeedback] = useState<SuccessNotice>();
+  const [remoteToDelete, setRemoteToDelete] = useState<RemoteBranchTarget>();
   const [dropTarget, setDropTarget] = useState<string>();
   const dragSource = useRef<string | null>(null);
   const available = new Set(repo.commits.map(({ id }) => id));
@@ -221,6 +243,30 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
     if (path !== repo.path || busy) return;
     setActionForm({ mode: 'rename', oldName: branch, name: branch });
   }), [repo.path, busy, setActionForm]);
+
+  useEffect(() => window.titan.onDeleteRemoteBranch((path, branch) => {
+    if (path !== repo.path || busy) return;
+    window.titan.remoteBranchTarget(path, branch).then(setRemoteToDelete, (reason) => onError(message(reason)));
+  }), [repo.path, busy, onError]);
+
+  async function confirmDeleteRemoteBranch(target: RemoteBranchTarget) {
+    setRemoteToDelete(undefined);
+    setBranchFeedback(undefined);
+    setBusy(true);
+    try {
+      const result = await window.titan.deleteRemoteBranch(repo.path, target);
+      if ('repo' in result) {
+        onBranchChanged(result.repo, false);
+        setBranchFeedback(successNotice(`Deleted ${target.trackingName}.`));
+      } else {
+        onError(`Remote branch deleted. Reopen the repository to refresh its references.\n${result.refreshError}`);
+      }
+    } catch (reason) {
+      onError(message(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function changeBranch(action: () => Promise<RepositoryUpdate>, operation: 'switch' | 'create' | 'rename') {
     if (busy) return;
@@ -264,17 +310,17 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
     setDropTarget(undefined);
   }
 
-  async function confirmMerge(pending: BranchMerge) {
+  async function confirmMerge(pending: BranchMerge, squash = false) {
     setMerge(undefined);
-    setMergeFeedback(undefined);
+    setBranchFeedback(undefined);
     setBusy(true);
     try {
       const { source, destination, currentBranch } = pending;
-      const result = await window.titan.mergeBranches(repo.path, source, destination, currentBranch);
+      const result = await window.titan.mergeBranches(repo.path, source, destination, currentBranch, squash);
       const conflicted = await onMergeChanged('repo' in result ? result.repo : undefined, Boolean(result.error));
       if (result.error) onError(conflicted ? 'This merge has conflicts. Open the conflicted files in Local Changes to resolve them.' : result.error);
       else if ('refreshError' in result) onError(`Merge finished. Reopen the repository to refresh its history.\n${result.refreshError}`);
-      else setMergeFeedback(successNotice(`Finished merging ${source} into ${destination}.`));
+      else setBranchFeedback(successNotice(squash ? `Finished squash merge from ${source}.` : `Finished merging ${source} into ${destination}.`));
     } catch (reason) {
       onError(message(reason));
     } finally {
@@ -286,12 +332,17 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
     <div className="pane-heading">References</div>
     {merge && <Popup heading="Merge branches" onDismiss={() => setMerge(undefined)} actions={<>
       <button type="button" className="open-button secondary" autoFocus onClick={() => setMerge(undefined)}>Cancel</button>
+      <button type="button" className="open-button secondary" onClick={() => void confirmMerge(merge, true)}>Squash merge</button>
       <button type="button" className="open-button" onClick={() => void confirmMerge(merge)}>Merge</button>
     </>}>
       Merge <strong>{merge.source}</strong> into <strong>{merge.destination}</strong>?
       {merge.currentBranch !== merge.destination && <> Git Titan will check out <strong>{merge.destination}</strong> first.</>}
     </Popup>}
-    {mergeFeedback && <SuccessMessage notice={mergeFeedback} className="stash-feedback" onDismiss={() => setMergeFeedback(undefined)} />}
+    {remoteToDelete && <Popup heading="Delete remote branch?" onDismiss={() => setRemoteToDelete(undefined)} actions={<>
+      <button type="button" className="open-button secondary" autoFocus onClick={() => setRemoteToDelete(undefined)}>Cancel</button>
+      <button type="button" className="open-button danger-button" onClick={() => void confirmDeleteRemoteBranch(remoteToDelete)}>Delete branch</button>
+    </>}>Delete <strong>{remoteToDelete.ref.slice('refs/heads/'.length)}</strong> from remote <strong>{remoteToDelete.remote}</strong>?</Popup>}
+    {branchFeedback && <SuccessMessage notice={branchFeedback} className="stash-feedback" onDismiss={() => setBranchFeedback(undefined)} />}
     {form && <form className="branch-form" onSubmit={(event) => { event.preventDefault(); submitBranch(); }}>
       <label>{form.mode === 'rename' ? 'New branch name' : 'Branch name'}
         <input key={form.mode} type="text" autoFocus required value={branchName} disabled={busy}
@@ -366,31 +417,52 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
   </aside>;
 }
 
-function History({ repo, stashes, selected, hasLocalChanges, covered, onSelect, onSelectStash, onStashMenu }: {
+function History({ repo, stashes, selected, hasLocalChanges, covered, pullSources, loadingSources, onLoadSources, onSelect, onSelectStash, onStashMenu }: {
   repo: Repository;
   stashes?: StashEntry[];
   selected: HistorySelection;
   hasLocalChanges: boolean;
   covered: boolean;
+  pullSources: ReadonlyMap<string, PullRequestSource>;
+  loadingSources: boolean;
+  onLoadSources: () => void;
   onSelect: (id: string | null) => void;
   onSelectStash: (entry: StashEntry) => void;
   onStashMenu: (event: MouseEvent, entry: StashEntry) => void;
 }) {
-  const graph = useMemo(() => layoutGraph(repo.commits), [repo]);
+  const graph = useMemo(() => layoutGraph(repo.commits, (id) => pullSources.get(id)?.sourceCommitId), [repo.commits, pullSources]);
   const selectedStash = selected && typeof selected === 'object' ? selected : undefined;
   const columnStyle = { minWidth: graph.width + 314 };
-  const refs = useMemo(() => {
-    const byCommit = new Map<string, Ref[]>();
+  const badges = useMemo(() => {
+    const byCommit = new Map<string, Map<string, HistoryBadge>>();
+    const remoteNames = [...repo.remotes].sort((a, b) => b.length - a.length);
     for (const ref of repo.refs) {
-      const list = byCommit.get(ref.id) ?? [];
-      list.push(ref);
-      byCommit.set(ref.id, list);
+      const labels = byCommit.get(ref.id) ?? new Map<string, HistoryBadge>();
+      byCommit.set(ref.id, labels);
+      if (ref.kind === 'tag') {
+        labels.set(`tag:${ref.name}`, { kind: 'tag', name: ref.name });
+        continue;
+      }
+
+      const remote = ref.kind === 'remote' && remoteNames.find((name) => ref.name.startsWith(`${name}/`));
+      const name = ref.kind === 'remote' ? ref.name.slice(remote ? remote.length + 1 : ref.name.indexOf('/') + 1) : ref.name;
+      const key = `branch:${name}`;
+      const existing = labels.get(key);
+      const badge = existing?.kind === 'branch' ? existing : { kind: 'branch' as const, name, local: false, remotes: [] };
+      if (ref.kind === 'branch') badge.local = true;
+      else badge.remotes.push(ref.name);
+      labels.set(key, badge);
     }
     return byCommit;
-  }, [repo]);
+  }, [repo.refs, repo.remotes]);
 
   return <section className="history" aria-label="Commit history" inert={covered}>
-    <div className="pane-heading">Commit history</div>
+    <div className="pane-heading"><span className="history-heading">Commit history
+      {graph.connectedSources.size > 0 && <span className="graph-source-key" title="Dashed lines connect results to their source commits">Source link</span>}
+    </span>
+      {repo.remotes.length > 0 && <button type="button" className="refresh-changes" disabled={loadingSources} onClick={onLoadSources}
+        title="Look up source branches for merged GitHub pull requests">{loadingSources ? 'Loading PR sources…' : 'Load GitHub PR sources'}</button>}
+    </div>
     <div className="history-scroll">
         <div className="columns" style={columnStyle}><span style={{ width: graph.width }}>Graph</span><span>Commit</span><span>Author</span><span>Date</span><span>SHA</span></div>
         {hasLocalChanges && <button type="button" className="graph-work-row columns" style={columnStyle} aria-pressed={selected === null} onClick={() => onSelect(null)}>
@@ -406,13 +478,28 @@ function History({ repo, stashes, selected, hasLocalChanges, covered, onSelect, 
         </button>)}
         {repo.commits.length === 0 && <p className="panel-note">This repository has no commits yet.</p>}
         {repo.commits.map((commit, index) => {
-          const labels = refs.get(commit.id) ?? [];
+          const labels = [...(badges.get(commit.id)?.values() ?? [])];
+          const pullSource = pullSources.get(commit.id);
+          const source = commit.squashSource ? `Squashed from ${commit.squashSource}` : pullSource ? `From ${pullSource.branch}` : undefined;
+          const sourceId = graph.connectedSources.get(commit.id);
           return <button type="button" key={commit.id} data-commit-id={commit.id} className="commit-row columns" style={columnStyle}
             aria-pressed={selected === commit.id} onClick={() => onSelect(commit.id)}>
             <GraphCell row={graph.rows[index]} width={graph.width} />
             <span className="commit-summary">
-              {labels.slice(0, 2).map((ref) => <span key={`${ref.kind}/${ref.name}`} className={`ref-label ${ref.kind}`} title={ref.name}>{ref.name}</span>)}
-              {labels.length > 2 && <span className="more-refs" title={labels.slice(2).map((ref) => ref.name).join(', ')}>+{labels.length - 2}</span>}
+              {labels.slice(0, 2).map((badge) => {
+                if (badge.kind === 'tag') return <span key={`tag:${badge.name}`} className="ref-label tag" title={badge.name}>{badge.name}</span>;
+                const hasRemote = badge.remotes.length > 0;
+                const kind = badge.local ? hasRemote ? 'both' : 'local' : 'remote';
+                const title = [badge.local && `Local ${badge.name}`, hasRemote && `Remote ${badge.remotes.join(', ')}`].filter(Boolean).join(' · ');
+                return <span key={`branch:${badge.name}`} className={`ref-label branch-badge ${kind}`} title={title}>
+                  {badge.local && <span className="branch-badge-icon local" role="img" aria-label="Local branch" />}
+                  {hasRemote && <span className="branch-badge-icon remote" role="img" aria-label="Remote branch" />}
+                  <span className="truncate">{badge.name}</span>
+                </span>;
+              })}
+              {labels.length > 2 && <span className="more-refs" title={labels.slice(2).map((badge) => badge.name).join(', ')}>+{labels.length - 2}</span>}
+              {source && <span className="ref-label source-label" title={[source, pullSource && `${pullSource.repository} #${pullSource.number}`,
+                sourceId && `Source commit ${sourceId.slice(0, 7)}`].filter(Boolean).join(' · ')}>{source}</span>}
               <span className="truncate" title={commit.subject}>{commit.subject || '(no subject)'}</span>
             </span>
             <span className="truncate row-meta">{commit.author}</span><time className="row-meta" dateTime={commit.date}>{shortDate.format(new Date(commit.date))}</time>
@@ -471,6 +558,7 @@ function ConflictResolver({ repo, file, onResolved, onError }: {
   const [draft, setDraft] = useState('');
   const [loadingError, setLoadingError] = useState('');
   const [saving, setSaving] = useState(false);
+  const { blocks, hasMarkers } = useMemo(() => scanConflictBlocks(draft, details?.markerSize ?? 7), [draft, details?.markerSize]);
 
   useEffect(() => {
     let active = true;
@@ -495,15 +583,24 @@ function ConflictResolver({ repo, file, onResolved, onError }: {
     }
   }
 
+  function acceptBlock(block: ConflictBlock, text: string) {
+    setDraft(`${draft.slice(0, block.start)}${text}${draft.slice(block.end)}`);
+  }
+
   if (loadingError) return <p className="panel-note error" role="alert">{loadingError}</p>;
   if (!details) return <p className="panel-note" role="status">Loading conflict…</p>;
   const sides = [{ kind: 'current', label: 'Current', side: details.current },
     { kind: 'incoming', label: 'Incoming', side: details.incoming }] as const;
 
   const original = details.workingText;
+  const blockPreviewLimit = 30;
   return <div className="conflict-resolver">
+    {original !== undefined && <div className={`conflict-status ${hasMarkers ? 'unresolved' : 'resolved'}`} role="status">
+      {blocks.length ? `${blocks.length} conflict ${blocks.length === 1 ? 'block' : 'blocks'} remaining`
+        : hasMarkers ? 'Conflict markers remain in the draft. Edit them below.' : 'No conflict markers in the draft'}
+    </div>}
     <div className="conflict-sides">
-      {sides.map(({ kind, label, side }) => <section key={kind} aria-label={`${label} version`}>
+      {sides.map(({ kind, label, side }) => <section key={kind} className={`conflict-side ${kind}`} aria-label={`${label} version`}>
         <header><h3>{label}</h3>
           <button type="button" className="refresh-changes" disabled={saving} onClick={() => void resolve({ kind })}>
             {side ? `Use ${kind} version` : `Accept ${kind} deletion`}
@@ -513,21 +610,41 @@ function ConflictResolver({ repo, file, onResolved, onError }: {
           : <p className="panel-note">{side ? `Preview unavailable · ${side.id.slice(0, 7)}` : 'Deleted on this side.'}</p>}
       </section>)}
     </div>
+    {blocks.slice(0, blockPreviewLimit).map((block) => <section className="conflict-block" key={block.start} aria-label={`Conflict at line ${block.line}`}>
+      <header><h3>Conflict at line {block.line}</h3>
+        <button type="button" className="refresh-changes accept-both" disabled={saving}
+          onClick={() => acceptBlock(block, block.current + block.incoming)}>Accept both</button>
+      </header>
+      <div className="conflict-sides">
+        <section className="conflict-side current" aria-label="Current change">
+          <header><h3>Current</h3><button type="button" className="refresh-changes" disabled={saving}
+            onClick={() => acceptBlock(block, block.current)}>Accept current</button></header>
+          <pre>{block.current || '(No lines)'}</pre>
+        </section>
+        <section className="conflict-side incoming" aria-label="Incoming change">
+          <header><h3>Incoming</h3><button type="button" className="refresh-changes" disabled={saving}
+            onClick={() => acceptBlock(block, block.incoming)}>Accept incoming</button></header>
+          <pre>{block.incoming || '(No lines)'}</pre>
+        </section>
+      </div>
+    </section>)}
+    {blocks.length > blockPreviewLimit && <p className="panel-note">More blocks appear as you resolve these.</p>}
     {original !== undefined ? <form className="conflict-edit" onSubmit={(event) => {
       event.preventDefault();
-      void resolve({ kind: 'edit', text: draft, original });
+      if (!hasMarkers) void resolve({ kind: 'edit', text: draft, original });
     }}>
       <label>Resolved file<textarea rows={12} value={draft} spellCheck={false} disabled={saving} onChange={(event) => setDraft(event.target.value)} /></label>
-      <div><button type="submit" className="open-button" disabled={saving}>{saving ? 'Saving…' : 'Save and stage resolution'}</button></div>
+      <div><button type="submit" className="open-button" disabled={saving || hasMarkers}>{saving ? 'Saving…' : 'Save and stage resolution'}</button></div>
     </form> : <p className="panel-note">Choose a version above, or resolve the file externally.</p>}
     <div className="conflict-working"><button type="button" className="refresh-changes" disabled={saving}
       title="Stage the file currently on disk" onClick={() => void resolve({ kind: 'working' })}>Stage external edits</button></div>
   </div>;
 }
 
-function Inspector({ repo, commit, fileIndex, onSelectFile }: {
+function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile }: {
   repo: Repository;
   commit: Commit;
+  pullSource?: PullRequestSource;
   fileIndex?: number;
   onSelectFile: SelectFile;
 }) {
@@ -544,6 +661,8 @@ function Inspector({ repo, commit, fileIndex, onSelectFile }: {
     <div className="commit-info">
       <h2>{commit.subject || '(no subject)'}</h2>
       <p>{commit.author} <span>·</span> <time dateTime={commit.date}>{longDate.format(new Date(commit.date))}</time></p>
+      {commit.squashSource ? <p>Squashed from <strong>{commit.squashSource}</strong></p>
+        : pullSource && <p>PR #{pullSource.number} from <strong>{pullSource.branch}</strong></p>}
       {details?.message.includes('\n') && <div className="commit-body">{details.message.slice(details.message.indexOf('\n') + 1).trimStart()}</div>}
     </div>
     <div className="files-heading">Changed files {details && <span>{details.files.length}</span>}</div>
@@ -737,11 +856,13 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
       <label>Commit title<input type="text" required value={title} disabled={operation === 'commit' || operation === 'generate'} onChange={(event) => setTitle(event.target.value)} /></label>
       <label>Description (optional)<textarea rows={3} value={description} disabled={operation === 'commit' || operation === 'generate'} onChange={(event) => setDescription(event.target.value)} /></label>
       {hasConflicts && <p className="commit-feedback">Resolve the conflicted files before committing.</p>}
-      {changes?.mergeHead && !hasConflicts && <p className="commit-feedback">Ready to commit the merge.</p>}
+      {changes?.squashSource && <p className="commit-feedback">Squashing from <strong>{changes.squashSource}</strong>.</p>}
+      {(changes?.mergeHead || changes?.squashSource) && !hasConflicts && <p className="commit-feedback">Ready to commit the merge.</p>}
       {actionError && <p className="commit-feedback error" role="alert">{actionError}</p>}
       {feedback && <SuccessMessage notice={feedback} className="commit-feedback"
         onDismiss={() => setFeedback((current) => current === feedback ? undefined : current)} />}
-      <button className="commit-button" type="submit" disabled={!canCommit}>{operation === 'commit' ? 'Committing…' : changes?.mergeHead ? 'Commit merge' : 'Commit'}</button>
+      <button className="commit-button" type="submit" disabled={!canCommit}>{operation === 'commit' ? 'Committing…'
+        : changes?.squashSource ? 'Commit squash' : changes?.mergeHead ? 'Commit merge' : 'Commit'}</button>
     </form>
   </aside>;
 }
@@ -763,7 +884,11 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   const [changesError, setChangesError] = useState('');
   const [sidebarError, setSidebarError] = useState('');
   const [actionForm, setActionForm] = useState<RepositoryForm>();
-  const [pendingAbort, setPendingAbort] = useState<string>();
+  const [pendingAbort, setPendingAbort] = useState<PendingAbort>();
+  const [pullSources, setPullSources] = useState<ReadonlyMap<string, PullRequestSource>>(() => new Map());
+  const [loadingSources, setLoadingSources] = useState(false);
+  const [sourceFeedback, setSourceFeedback] = useState<SuccessNotice>();
+  const attemptedSourceLookup = useRef(false);
   const [aborting, setAborting] = useState(false);
   const [abortFeedback, setAbortFeedback] = useState<SuccessNotice>();
   const workspace = useRef<HTMLDivElement>(null);
@@ -774,7 +899,9 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   const fileGroup = file && ('stashId' in file ? file.stashGroup : 'group' in file ? file.group : undefined);
   const diffKind = file && ('stashId' in file ? `${file.stashId}:${file.stashGroup}` : 'group' in file ? file.group : file.commitId);
   const conflicts = changes?.unstaged.filter(({ status }) => status === 'U') ?? [];
-  const hasLocalChanges = Boolean(changes?.staged.length || changes?.unstaged.length || changes?.mergeHead);
+  const mergeToAbort = changes?.mergeHead ? { expected: changes.mergeHead, squash: false }
+    : changes?.squashSource ? { expected: changes.squashSource, squash: true } : undefined;
+  const hasLocalChanges = Boolean(changes?.staged.length || changes?.unstaged.length || mergeToAbort);
   const isConflict = Boolean(file && 'group' in file && file.group === 'unstaged' && conflicts.some((conflict) => conflict.path === file.path));
 
   const refreshChanges = useCallback((force = false) => {
@@ -856,23 +983,44 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
 
   function branchChanged(next: Repository, switched: boolean) {
     onRepositoryUpdate(next);
-    if (switched) selectRef(next.head);
+    if (switched || (typeof selected === 'string' && selected && !next.commits.some(({ id }) => id === selected))) selectRef(next.head);
   }
 
   async function mergeChanged(next: Repository | undefined, failed: boolean) {
     if (next) branchChanged(next, !failed || next.branch !== repo.branch || next.head !== repo.head);
     const updated = await refreshChanges(true);
     const conflicted = updated?.unstaged.some(({ status }) => status === 'U') ?? false;
-    if (conflicted || updated?.mergeHead) selectCommit(null);
+    if (conflicted || updated?.mergeHead || updated?.squashSource) selectCommit(null);
     return conflicted;
   }
 
-  async function abortMerge(mergeHead: string) {
+  const loadPullRequestSources = useCallback(async (manual: boolean) => {
+    setLoadingSources(true);
+    setSourceFeedback(undefined);
+    try {
+      const sources = await window.titan.pullRequestSources(repo.path);
+      setPullSources(new Map(sources.map((source) => [source.commitId, source])));
+      if (manual) setSourceFeedback(successNotice(sources.length ? `Found ${sources.length} pull request ${sources.length === 1 ? 'source' : 'sources'}.`
+        : 'No matching pull request sources in the loaded history.'));
+    } catch (reason) {
+      if (manual) setSidebarError(message(reason));
+    } finally {
+      setLoadingSources(false);
+    }
+  }, [repo.path]);
+
+  useEffect(() => {
+    if (attemptedSourceLookup.current || !repo.remotes.length) return;
+    attemptedSourceLookup.current = true;
+    void loadPullRequestSources(false);
+  }, [loadPullRequestSources, repo.remotes.length]);
+
+  async function abortMerge(pending: PendingAbort) {
     setPendingAbort(undefined);
     setAbortFeedback(undefined);
     setAborting(true);
     try {
-      const result = await window.titan.abortMerge(repo.path, mergeHead);
+      const result = await window.titan.abortMerge(repo.path, pending.expected, pending.squash);
       if ('repo' in result) {
         branchChanged(result.repo, true);
         setAbortFeedback(successNotice('Merge aborted.'));
@@ -956,19 +1104,21 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
         onClick={() => setActionForm((current) => current?.mode === 'create' ? undefined : { mode: 'create', name: '' })}>
         <ActionIcon name="branch" />New branch
       </button>
-      {(conflicts.length > 0 || changes?.mergeHead) && <button type="button" className={`conflict-indicator${conflicts.length ? ' unresolved' : ''}`}
+      {(conflicts.length > 0 || mergeToAbort) && <button type="button" className={`conflict-indicator${conflicts.length ? ' unresolved' : ''}`}
         disabled={aborting}
         onClick={() => {
           selectCommit(null);
           if (conflicts[0]) setFile({ group: 'unstaged', path: conflicts[0].path });
         }}>
-        {conflicts.length > 0 ? `${conflicts.length} ${changes?.mergeHead ? 'merge ' : ''}${conflicts.length === 1 ? 'conflict' : 'conflicts'}` : 'Merge ready to commit'}
+        {conflicts.length > 0 ? `${conflicts.length} ${mergeToAbort ? 'merge ' : ''}${conflicts.length === 1 ? 'conflict' : 'conflicts'}`
+          : mergeToAbort?.squash ? 'Squash ready to commit' : 'Merge ready to commit'}
       </button>}
-      {changes?.mergeHead && <button type="button" className="action-button abort-merge" disabled={aborting || Boolean(syncing)}
-        onClick={() => setPendingAbort(changes.mergeHead)}>{aborting ? 'Aborting…' : 'Abort merge'}</button>}
+      {mergeToAbort && <button type="button" className="action-button abort-merge" disabled={aborting || Boolean(syncing)}
+        onClick={() => setPendingAbort(mergeToAbort)}>{aborting ? 'Aborting…' : 'Abort merge'}</button>}
       {stashFeedback && <SuccessMessage notice={stashFeedback} className="stash-feedback"
         onDismiss={() => setStashFeedback((current) => current === stashFeedback ? undefined : current)} />}
       {abortFeedback && <SuccessMessage notice={abortFeedback} className="merge-abort-feedback" onDismiss={() => setAbortFeedback(undefined)} />}
+      {sourceFeedback && <SuccessMessage notice={sourceFeedback} className="stash-feedback" onDismiss={() => setSourceFeedback(undefined)} />}
     </div>
     <div className="workspace" ref={workspace}>
       <Sidebar repo={repo} selected={commit?.id ?? ''} stashes={stashes} selectedStash={stash} actionForm={actionForm} setActionForm={setActionForm}
@@ -976,6 +1126,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
         onMergeChanged={mergeChanged} onError={setSidebarError}
         stashControls={{ busy: stashBusy || Boolean(syncing), run: runStash, remove: setStashToRemove, menu: openStashMenu }} />
       <History repo={repo} stashes={stashes} selected={selected} hasLocalChanges={hasLocalChanges}
+        pullSources={pullSources} loadingSources={loadingSources} onLoadSources={() => void loadPullRequestSources(true)}
         covered={Boolean(file)} onSelect={selectCommit} onSelectStash={selectStash} onStashMenu={openStashMenu} />
       {file && <section className="diff" aria-label={isConflict ? 'Conflict resolver' : 'Diff viewer'}>
         <div className="pane-heading diff-heading">
@@ -989,7 +1140,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
       {selected === null ? <LocalInspector key={repo.path} path={repo.path} changes={changes} error={changesError} refreshChanges={refreshChanges} selectedFile={file} onSelectFile={setFile}
         onReplaceDiff={replaceDiff} onRefresh={clearFile} onCommit={onRepositoryUpdate} onError={setSidebarError} /> :
         stash ? <StashInspector key={stash.id} path={repo.path} stash={stash} selectedFile={file && 'stashId' in file ? file : undefined} onSelectFile={setFile} /> :
-        commit ? <Inspector key={`${repo.path}\0${commit.id}`} repo={repo} commit={commit} fileIndex={file && 'commitId' in file ? file.index : undefined}
+        commit ? <Inspector key={`${repo.path}\0${commit.id}`} repo={repo} commit={commit} pullSource={pullSources.get(commit.id)} fileIndex={file && 'commitId' in file ? file.index : undefined}
           onSelectFile={setFile} /> :
         <aside className="inspector" aria-label="Commit details"><div className="pane-heading">Commit details</div><p className="panel-note">Select a commit to inspect its changes.</p></aside>}
     </div>
@@ -1008,9 +1159,20 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   </>;
 }
 
+function RepositoryOpenButtons({ opening, onOpen, secondary }: {
+  opening?: 'local' | 'wsl'; onOpen: (kind: 'local' | 'wsl') => void; secondary?: boolean;
+}) {
+  return <div className="open-repository-actions">
+    <button type="button" className={`open-button${secondary ? ' secondary' : ''}`} disabled={Boolean(opening)}
+      onClick={() => onOpen('local')}>{opening === 'local' ? 'Opening…' : 'Open repository'}</button>
+    {window.titan.supportsWsl && <button type="button" className="open-button secondary" disabled={Boolean(opening)}
+      onClick={() => onOpen('wsl')}>{opening === 'wsl' ? 'Opening WSL…' : 'Open WSL repository'}</button>}
+  </div>;
+}
+
 function App() {
   const [session, setSession] = useState<TabSession>();
-  const [opening, setOpening] = useState(false);
+  const [opening, setOpening] = useState<'local' | 'wsl'>();
   const [error, setError] = useState('');
   const [syncStatus, setSyncStatus] = useState<Record<string, SyncStatus>>({});
   const [publish, setPublish] = useState<{ path: string; branch: string; remote: string }>();
@@ -1043,12 +1205,12 @@ function App() {
     }
   }
 
-  async function open() {
-    setOpening(true);
+  async function open(kind: 'local' | 'wsl') {
+    setOpening(kind);
     try {
-      await update(window.titan.open);
+      await update(() => window.titan.open(kind === 'wsl'));
     } finally {
-      setOpening(false);
+      setOpening(undefined);
     }
   }
 
@@ -1104,11 +1266,12 @@ function App() {
           {session?.tabs.map((tab) => <div className="repository-tab" key={tab.path} data-active={tab.path === active.path}>
             <button type="button" className="tab-label truncate" title={tab.path} aria-pressed={tab.path === active.path}
               onClick={() => void update(() => window.titan.activate(tab.path))}>{tab.name}</button>
+            {'repo' in tab && tab.repo.wslDistro && <span className="wsl-tab-label" title={`Git runs in ${tab.repo.wslDistro}`}>WSL</span>}
             <button type="button" className="close-icon tab-close" aria-label={`Close ${tab.name}`} title={`Close ${tab.name}`}
               onClick={() => void update(() => window.titan.close(tab.path))} />
           </div>)}
         </div>
-        <button type="button" className="open-button secondary" disabled={opening} onClick={open}>{opening ? 'Opening…' : 'Open repository'}</button>
+        <RepositoryOpenButtons opening={opening} onOpen={open} secondary />
       </>}
     </header>
     {(error || syncNotice?.error || syncFeedback || publishOptions) && <div className="notice-area">
@@ -1142,7 +1305,7 @@ function App() {
         {session ? <>
           <h1>Open a repository</h1>
           <p>Browse branches, follow commit history, and inspect file changes in a local Git repository.</p>
-          <button type="button" className="open-button" disabled={opening} onClick={open}>{opening ? 'Opening…' : 'Open repository'}</button>
+          <RepositoryOpenButtons opening={opening} onOpen={open} />
         </> : <p role="status">Restoring repositories…</p>}
       </div>
     </section>}

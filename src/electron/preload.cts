@@ -2,8 +2,9 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { Titan } from '../shared.js';
 
 const titan: Titan = {
+  supportsWsl: process.platform === 'win32',
   session: () => ipcRenderer.invoke('repo:session'),
-  open: () => ipcRenderer.invoke('repo:open'),
+  open: (wsl) => ipcRenderer.invoke('repo:open', wsl),
   activate: (path) => ipcRenderer.invoke('repo:activate', path),
   close: (path) => ipcRenderer.invoke('repo:close', path),
   details: (path, id) => ipcRenderer.invoke('repo:details', path, id),
@@ -24,9 +25,17 @@ const titan: Titan = {
     ipcRenderer.on('repo:rename-requested', handle);
     return () => { ipcRenderer.off('repo:rename-requested', handle); };
   },
+  onDeleteRemoteBranch: (listener) => {
+    const handle = (_event: unknown, path: string, branch: string) => listener(path, branch);
+    ipcRenderer.on('repo:remote-branch-delete-requested', handle);
+    return () => { ipcRenderer.off('repo:remote-branch-delete-requested', handle); };
+  },
+  remoteBranchTarget: (path, branch) => ipcRenderer.invoke('repo:remote-branch-target', path, branch),
+  deleteRemoteBranch: (path, target) => ipcRenderer.invoke('repo:delete-remote-branch', path, target),
   renameBranch: (path, branch, newName) => ipcRenderer.invoke('repo:rename-branch', path, branch, newName),
-  mergeBranches: (path, source, destination, expectedBranch) => ipcRenderer.invoke('repo:merge-branches', path, source, destination, expectedBranch),
-  abortMerge: (path, mergeHead) => ipcRenderer.invoke('repo:abort-merge', path, mergeHead),
+  mergeBranches: (path, source, destination, expectedBranch, squash) => ipcRenderer.invoke('repo:merge-branches', path, source, destination, expectedBranch, squash),
+  abortMerge: (path, expected, squash) => ipcRenderer.invoke('repo:abort-merge', path, expected, squash),
+  pullRequestSources: (path) => ipcRenderer.invoke('repo:pull-request-sources', path),
   syncBranch: (path, action, branch, remote) => ipcRenderer.invoke('repo:sync-branch', path, action, branch, remote),
   stashes: (path) => ipcRenderer.invoke('repo:stashes', path),
   stashMenu: (path, selector, id) => ipcRenderer.invoke('repo:stash-menu', path, selector, id),

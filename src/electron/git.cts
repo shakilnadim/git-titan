@@ -1,11 +1,16 @@
 import { execFile } from 'node:child_process';
-import { chmod, lstat, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { appendFile, chmod, lstat, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { promisify } from 'node:util';
-import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, Ref, RemoteAction, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
+import { scanConflictBlocks } from '../conflicts.js';
+import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
+import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
 
 const exec = promisify(execFile);
 const historyLimit = 300;
+const squashSourceTrailer = 'Git-Titan-Squash-Source';
+const squashSourceIdTrailer = 'Git-Titan-Squash-Source-Commit';
+const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 async function git(folder: string, args: string[], options: {
   onExitOne?: 'empty' | 'diff'; input?: string; timeout?: number; network?: boolean; literalPathspecs?: boolean;
@@ -14,9 +19,12 @@ async function git(folder: string, args: string[], options: {
     !/^GIT_/i.test(key) || (options.network && /^GIT_(?:ASKPASS|SSH|SSH_COMMAND|SSH_VARIANT)$/i.test(key)),
   ));
   if (options.network) env.GIT_TERMINAL_PROMPT = '0';
+  const wsl = wslLocation(folder);
   try {
     const pathspecFlags = options.literalPathspecs === false ? [] : ['--literal-pathspecs'];
-    const gitProcess = exec('git', ['--no-pager', '--no-optional-locks', ...pathspecFlags, '-c', 'core.fsmonitor=false', '-C', folder, ...args], {
+    const gitArgs = ['--no-pager', '--no-optional-locks', ...pathspecFlags, '-c', 'core.fsmonitor=false', '-C', wsl?.path ?? folder, ...args];
+    const command = wsl ? wslCommand(wsl.distro, ['env', 'GIT_TERMINAL_PROMPT=0', 'git', ...gitArgs]) : gitArgs;
+    const gitProcess = exec(wsl ? 'wsl.exe' : 'git', command, {
       env, windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout: options.timeout ?? 20_000,
     });
     const input = gitProcess.child.stdin;
@@ -29,6 +37,9 @@ async function git(folder: string, args: string[], options: {
     return stdout;
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stderr?: string; stdout?: string; killed?: boolean };
+    if (wsl && (failure.code === 'ENOENT' || Number(failure.code) === 127)) {
+      throw new Error(`Make sure WSL is available and Git is installed in ${wsl.distro}.`);
+    }
     if (Number(failure.code) === 1 && options.onExitOne === 'empty') return '';
     // A no-index diff can return its patch along with a line-ending warning on stderr.
     if (Number(failure.code) === 1 && options.onExitOne === 'diff' && (failure.stdout || !failure.stderr?.trim())) {
@@ -61,7 +72,9 @@ async function remoteSettings(path: string, branch: string): Promise<Pick<Reposi
 }
 
 export async function openRepository(folder: string): Promise<Repository> {
-  const path = (await git(folder, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
+  const root = (await git(folder, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
+  const wsl = wslLocation(folder);
+  const path = wsl ? windowsWslPath(wsl.distro, root) : root;
   const [head, branch, refsOutput] = await Promise.all([
     git(path, ['rev-parse', '--verify', '--quiet', 'HEAD'], { onExitOne: 'empty' }),
     currentBranch(path),
@@ -79,15 +92,79 @@ export async function openRepository(folder: string): Promise<Repository> {
   // ponytail: load one bounded page. Older history can be added when browsing past it matters.
   const [history, remote] = await Promise.all([git(path, [
     'log', '--exclude=refs/stash', '--all', '--topo-order', '--no-show-signature', '--no-notes', '--no-decorate', '--encoding=UTF-8', '-z', `--max-count=${historyLimit + 1}`,
-    '--format=%H%x00%P%x00%an%x00%aI%x00%s', ...(head ? [head.trim()] : []), '--',
+    `--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%(trailers:key=${squashSourceTrailer},valueonly,separator=%x1f)%x00%(trailers:key=${squashSourceIdTrailer},valueonly,separator=%x1f)`,
+    ...(head ? [head.trim()] : []), '--',
   ]), remoteSettings(path, branch)]);
   const fields = history.split('\0');
   const commits: Commit[] = [];
-  for (let index = 0; index + 4 < fields.length; index += 5) {
-    const [id, parents, author, date, subject] = fields.slice(index, index + 5);
-    commits.push({ id, parents: parents ? parents.split(' ') : [], author, date, subject });
+  for (let index = 0; index + 6 < fields.length; index += 7) {
+    const [id, parents, author, date, subject, trailer, sourceId] = fields.slice(index, index + 7);
+    const parentIds = parents ? parents.split(' ') : [];
+    const source = trailer.trim();
+    const squashSource = parentIds.length === 1 && /^[^\s\x00-\x1f\x7f]+$/.test(source) ? source : undefined;
+    commits.push({ id, parents: parentIds, author, date, subject, squashSource,
+      squashSourceId: squashSource && objectId.test(sourceId.trim()) ? sourceId.trim() : undefined });
   }
-  return { path, name: basename(path), head: head.trim(), branch, commits: commits.slice(0, historyLimit), refs, ...remote, hasOlderCommits: commits.length > historyLimit };
+  return { path, name: basename(path), wslDistro: wsl?.distro, head: head.trim(), branch, commits: commits.slice(0, historyLimit), refs, ...remote, hasOlderCommits: commits.length > historyLimit };
+}
+
+async function githubRemoteSlug(folder: string, remoteUrl: string) {
+  const address = remoteUrl.replace(/\.git$/i, '');
+  const url = /^(https?|ssh):\/\/(?:(?<user>[^/@]+)@)?(?<host>[\w.-]+)(?::(?<port>\d+))?\/(?<slug>[\w.-]+\/[\w.-]+)$/i.exec(address);
+  const scp = /^(?:(?<user>[\w.-]+)@)?(?<host>[\w.-]+):\/?(?<slug>[\w.-]+\/[\w.-]+)$/i.exec(address);
+  const remote = url?.groups ?? scp?.groups;
+  if (!remote) return;
+  const isGitHub = (host: string) => ['github.com', 'ssh.github.com'].includes(host.toLowerCase());
+  if (isGitHub(remote.host)) return remote.slug.toLowerCase();
+  if (!scp && url?.[1]?.toLowerCase() !== 'ssh') return;
+
+  const destination = remote.user ? `${remote.user}@${remote.host}` : remote.host;
+  const args = ['-G', '-T', ...(remote.port ? ['-p', remote.port] : []), '--', destination];
+  const wsl = wslLocation(folder);
+  try {
+    const { stdout } = await exec(wsl ? 'wsl.exe' : 'ssh', wsl ? wslCommand(wsl.distro, ['ssh', ...args]) : args, {
+      windowsHide: true, timeout: 5_000, maxBuffer: 256 * 1024,
+    });
+    const host = /^hostname\s+(\S+)/im.exec(stdout)?.[1];
+    if (host && isGitHub(host)) return remote.slug.toLowerCase();
+  } catch {
+    // A remote that cannot be resolved still works for Git operations.
+  }
+}
+
+export async function getPullRequestSources(repo: Repository): Promise<PullRequestSource[]> {
+  const slugs = new Set<string>();
+  for (const remote of repo.remotes) {
+    const url = (await git(repo.path, ['remote', 'get-url', '--', remote])).trim();
+    const slug = await githubRemoteSlug(repo.path, url);
+    if (slug) slugs.add(slug);
+  }
+  if (!slugs.size) throw new Error('Configure a GitHub remote to load pull request sources.');
+  const candidates = new Set(repo.commits.filter(({ parents }) => parents.length === 1).map(({ id }) => id));
+  const matches = new Map<string, PullRequestSource[]>();
+  try {
+    const requests = await Promise.all([...slugs].map(async (slug) => {
+      const { stdout } = await exec('gh', ['pr', 'list', '--repo', `github.com/${slug}`, '--state', 'merged', '--limit', '100',
+        '--json', 'number,headRefName,headRefOid,mergeCommit'], {
+        windowsHide: true, timeout: 25_000, maxBuffer: 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1' },
+      });
+      return { slug, pulls: JSON.parse(stdout) as { number: number; headRefName: string; headRefOid: string; mergeCommit?: { oid: string } }[] };
+    }));
+    for (const { slug, pulls } of requests) {
+      for (const pull of pulls) {
+        const id = pull.mergeCommit?.oid;
+        if (!id || !candidates.has(id) || !pull.headRefName) continue;
+        const list = matches.get(id) ?? [];
+        list.push({ commitId: id, sourceCommitId: objectId.test(pull.headRefOid) ? pull.headRefOid : undefined,
+          branch: pull.headRefName, number: pull.number, repository: slug });
+        matches.set(id, list);
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('Install GitHub CLI to load pull request sources.');
+    throw new Error('Could not load pull request sources. Check that GitHub CLI is signed in and can read the configured repositories.');
+  }
+  return [...matches.values()].filter((list) => list.length === 1).map(([source]) => source);
 }
 
 function comparison(commit: Commit) {
@@ -130,13 +207,32 @@ async function currentMergeHead(path: string) {
   return (await git(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], { onExitOne: 'empty' })).trim();
 }
 
+async function squashMessage(path: string) {
+  const gitPath = (await git(path, ['rev-parse', '--path-format=absolute', '--git-path', 'SQUASH_MSG'])).replace(/\r?\n$/, '');
+  const wsl = wslLocation(path);
+  const file = wsl ? windowsWslPath(wsl.distro, gitPath) : gitPath;
+  const text = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  const lines = text?.trimEnd().split(/\r?\n/);
+  const source = lines?.at(-1)?.match(/^Git-Titan-Squash-Source: ([^\s]+)$/)?.[1];
+  const sourceId = lines?.at(-2)?.match(/^Git-Titan-Squash-Source-Commit: (\S+)$/)?.[1];
+  return { file, text, source, sourceId: sourceId && objectId.test(sourceId) ? sourceId : undefined };
+}
+
+function squashTrailers(source: string, sourceId?: string) {
+  const branch = `${squashSourceTrailer}: ${source}`;
+  return sourceId ? `${squashSourceIdTrailer}: ${sourceId}\n${branch}` : branch;
+}
+
 export async function getLocalChanges(path: string): Promise<LocalChanges> {
-  const [output, mergeHead] = await Promise.all([
+  const [output, mergeHead, squash] = await Promise.all([
     git(path, ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignore-submodules=none', '--renames']),
     currentMergeHead(path),
+    squashMessage(path),
   ]);
   const records = output.split('\0');
-  const changes: LocalChanges = { staged: [], unstaged: [], mergeHead: mergeHead || undefined };
+  const changes: LocalChanges = { staged: [], unstaged: [], mergeHead: mergeHead || undefined, squashSource: mergeHead ? undefined : squash.source };
 
   for (let index = 0; index < records.length - 1; index++) {
     const record = records[index];
@@ -195,18 +291,28 @@ async function conflictEntries(path: string, file: string) {
 }
 
 async function workingConflictText(path: string, file: string) {
+  const wsl = wslLocation(path);
+  if (wsl && /[\\:*?"<>|]/.test(file)) return;
   const root = await realpath(path);
   const worktree = join(root, file);
   const parent = await realpath(dirname(worktree)).catch(() => undefined);
   if (!parent) return;
-  const inside = relative(root, parent);
-  if (inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return;
+  const linuxRoot = wslLocation(root);
+  const linuxParent = wslLocation(parent);
+  if (wsl && (!linuxRoot || !linuxParent || linuxRoot.distro.toLowerCase() !== linuxParent.distro.toLowerCase())) return;
+  const inside = linuxRoot && linuxParent ? posix.relative(linuxRoot.path, linuxParent.path) : relative(root, parent);
+  if (inside === '..' || inside.startsWith(wsl ? '../' : `..${sep}`) || isAbsolute(inside)) return;
   const target = join(parent, basename(worktree));
   const info = await lstat(target).catch(() => undefined);
   if (!info?.isFile() || info.size > conflictTextLimit) return;
   const text = await readFile(target, 'utf8');
   if (Buffer.byteLength(text) > conflictTextLimit || /[\0\uFFFD]/.test(text)) return;
   return { target, text, mode: info.mode };
+}
+
+async function conflictMarkerSize(path: string, file: string) {
+  const [, , size] = (await git(path, ['check-attr', '-z', 'conflict-marker-size', '--', file])).split('\0');
+  return /^[1-9]\d{0,2}$/.test(size) ? Number(size) : 7;
 }
 
 export async function getConflict(path: string, file: string): Promise<ConflictDetails> {
@@ -218,8 +324,10 @@ export async function getConflict(path: string, file: string): Promise<ConflictD
     const text = await git(path, ['cat-file', 'blob', entry.id]);
     return { id: entry.id, text: /[\0\uFFFD]/.test(text) ? undefined : text };
   }
-  const [current, incoming, working] = await Promise.all([preview('2'), preview('3'), workingConflictText(path, file)]);
-  return { version, current, incoming, workingText: working?.text };
+  const [current, incoming, working, markerSize] = await Promise.all([
+    preview('2'), preview('3'), workingConflictText(path, file), conflictMarkerSize(path, file),
+  ]);
+  return { version, markerSize, current, incoming, workingText: working?.text };
 }
 
 export async function resolveConflict(path: string, file: string, version: string, resolution: ConflictResolution) {
@@ -249,19 +357,21 @@ export async function resolveConflict(path: string, file: string, version: strin
     const lf = resolution.text.replace(/\r\n/g, '\n');
     text = working.text.includes('\r\n') && !/(^|[^\r])\n/.test(working.text) ? lf.replace(/\n/g, '\r\n') : lf;
   }
-  if (text !== undefined) {
-    const [, , size] = (await git(path, ['check-attr', '-z', 'conflict-marker-size', '--', file])).split('\0');
-    const markerSize = /^[1-9]\d{0,2}$/.test(size) ? Number(size) : 7;
-    if (new RegExp(`^(?:<{${markerSize}}|>{${markerSize}})(?: |\\r?$)`, 'm').test(text)) {
-      throw new Error('Remove the conflict markers before staging the resolution.');
-    }
+  if (text !== undefined && scanConflictBlocks(text, await conflictMarkerSize(path, file)).hasMarkers) {
+    throw new Error('Remove the conflict markers before staging the resolution.');
   }
   if (resolution.kind === 'edit' && working && text !== undefined) {
     const temporary = await mkdtemp(join(dirname(working.target), '.git-titan-'));
     const replacement = join(temporary, 'resolution');
     try {
       await writeFile(replacement, text, 'utf8');
-      await chmod(replacement, working.mode & 0o777);
+      const original = wslLocation(working.target);
+      const copy = wslLocation(replacement);
+      if (original && copy) {
+        await exec('wsl.exe', wslCommand(original.distro, ['chmod', `--reference=${original.path}`, '--', copy.path]), { windowsHide: true, timeout: 20_000 });
+      } else {
+        await chmod(replacement, working.mode & 0o777);
+      }
       const latest = await workingConflictText(path, file);
       if (latest?.target !== working.target || latest.text !== resolution.original) throw new Error('The working file changed. Reopen it before saving.');
       await rename(replacement, working.target);
@@ -302,7 +412,10 @@ export async function unstageAll(path: string) {
 
 export async function createCommit(path: string, message: string) {
   if (typeof message !== 'string' || !message.trim() || message.includes('\0')) throw new Error('Enter a valid commit message.');
-  await git(path, ['commit', '--file=-'], { input: message.trim(), timeout: 120_000 });
+  const squash = await squashMessage(path);
+  const input = squash.source && !(await currentMergeHead(path))
+    ? `${message.trim()}\n\n${squashTrailers(squash.source, squash.sourceId)}` : message.trim();
+  await git(path, ['commit', '--file=-'], { input, timeout: 120_000 });
 }
 
 export function stagedPatch(path: string) {
@@ -316,6 +429,7 @@ async function validateBranchName(path: string, branch: string) {
 }
 
 export async function switchBranch(path: string, branch: string, create: boolean) {
+  if ((await squashMessage(path)).source) throw new Error('Commit or abort the squash before switching branches.');
   await validateBranchName(path, branch);
   await git(path, ['switch', '--no-guess', '--no-overwrite-ignore', ...(create ? ['-c', branch] : ['--', branch])], { timeout: 120_000 });
 }
@@ -325,7 +439,7 @@ export async function renameBranch(path: string, branch: string, newName: string
   await git(path, ['branch', '--move', '--', branch, newName], { timeout: 120_000 });
 }
 
-export async function mergeBranches(path: string, source: string, destination: string, expectedBranch: string) {
+export async function mergeBranches(path: string, source: string, destination: string, expectedBranch: string, squash: boolean) {
   const sourceRef = `refs/heads/${source}`;
   const [branch, changes, sourceId, destinationId] = await Promise.all([
     currentBranch(path), getLocalChanges(path),
@@ -334,19 +448,35 @@ export async function mergeBranches(path: string, source: string, destination: s
   ]);
   if (!sourceId || !destinationId) throw new Error('A branch no longer exists. Refresh the repository and try again.');
   if (branch !== expectedBranch) throw new Error('The checked-out branch changed. Review the current branch and try again.');
-  if (changes.mergeHead) throw new Error('Finish the merge in progress before starting another merge.');
+  if (changes.mergeHead || changes.squashSource) throw new Error('Finish the merge in progress before starting another merge.');
   if (changes.staged.length || changes.unstaged.some((file) => file.status !== '?')) {
     throw new Error('Commit or stash your tracked changes before merging branches.');
   }
+  if (squash && (await squashMessage(path)).text !== undefined) throw new Error('Finish the squash already in progress.');
   if (branch !== destination) await switchBranch(path, destination, false);
   if (await currentBranch(path) !== destination) throw new Error('The destination branch is no longer checked out.');
-  await git(path, ['merge', '--no-edit', '--no-autostash', '--no-overwrite-ignore', '--', sourceRef], { timeout: 120_000 });
+  if (!squash) {
+    await git(path, ['merge', '--no-edit', '--no-autostash', '--no-overwrite-ignore', '--', sourceRef], { timeout: 120_000 });
+    return;
+  }
+  try {
+    await git(path, ['merge', '--squash', '--ff', '--no-autostash', '--no-overwrite-ignore', '--', sourceId.trim()], { timeout: 120_000 });
+  } finally {
+    const pending = await squashMessage(path);
+    if (pending.text !== undefined) await appendFile(pending.file, `\n\n${squashTrailers(source, sourceId.trim())}\n`, 'utf8');
+  }
 }
 
-export async function abortMerge(path: string, expectedMergeHead: string) {
+export async function abortMerge(path: string, expected: string, squash: boolean) {
   const mergeHead = await currentMergeHead(path);
+  if (squash) {
+    if (mergeHead || (await squashMessage(path)).source !== expected) throw new Error('The squash changed. Review it before trying again.');
+    await git(path, ['update-index', '--unmerged', '--refresh'], { onExitOne: 'empty' });
+    await git(path, ['reset', '--merge', 'HEAD'], { timeout: 120_000 });
+    return;
+  }
   if (!mergeHead) throw new Error('There is no merge in progress.');
-  if (mergeHead !== expectedMergeHead) throw new Error('The merge changed. Review it before trying again.');
+  if (mergeHead !== expected) throw new Error('The merge changed. Review it before trying again.');
   // Choosing a side can stage the exact blob without recording the working file's stat data.
   await git(path, ['update-index', '--unmerged', '--refresh'], { onExitOne: 'empty' });
   await git(path, ['merge', '--abort'], { timeout: 120_000 });
@@ -376,6 +506,69 @@ export async function syncBranch(path: string, action: RemoteAction, expectedBra
     'push', '--no-force', '--no-mirror', '--no-follow-tags', '--recurse-submodules=no',
     ...(upstream ? [] : ['--set-upstream']), '--', remote, `${source}:${upstream?.ref ?? source}`,
   ], network);
+}
+
+function matchRefPattern(pattern: string, ref: string) {
+  const wildcard = pattern.indexOf('*');
+  if (wildcard === -1) return pattern === ref ? '' : undefined;
+  const prefix = pattern.slice(0, wildcard);
+  const suffix = pattern.slice(wildcard + 1);
+  if (ref.length >= prefix.length + suffix.length && ref.startsWith(prefix) && ref.endsWith(suffix)) {
+    return ref.slice(prefix.length, ref.length - suffix.length);
+  }
+}
+
+export async function getRemoteBranchTarget(path: string, trackingName: string): Promise<RemoteBranchTarget> {
+  const trackingRef = `refs/remotes/${trackingName}`;
+  const [tip, remotes] = await Promise.all([
+    git(path, ['rev-parse', '--verify', '--quiet', trackingRef], { onExitOne: 'empty' }),
+    git(path, ['remote']),
+  ]);
+  const id = tip.trim();
+  if (!id) throw new Error('This remote branch is no longer in the repository list.');
+
+  const targets = (await Promise.all(remotes.trimEnd().split(/\r?\n/).filter(Boolean).map(async (remote) => {
+    const output = await git(path, ['config', '--get-all', `remote.${remote}.fetch`], { onExitOne: 'empty' });
+    const specs = output.trimEnd().split(/\r?\n/);
+    const refs = new Set<string>();
+    for (const spec of specs) {
+      if (spec.startsWith('^')) continue;
+      const [source, destination] = spec.replace(/^\+/, '').split(':');
+      if (!source.startsWith('refs/heads/') || !destination) continue;
+      const matched = matchRefPattern(destination, trackingRef);
+      if (matched === undefined) continue;
+      const ref = source.replace('*', () => matched);
+      if (specs.some((excluded) => excluded.startsWith('^') && matchRefPattern(excluded.slice(1), ref) !== undefined)) continue;
+      refs.add(ref);
+    }
+    return [...refs].map((ref) => ({ trackingName, remote, ref, id }));
+  }))).flat();
+  if (targets.length !== 1) throw new Error('This branch does not map to exactly one branch on a configured remote. Check the remote fetch settings.');
+  return targets[0];
+}
+
+export async function deleteRemoteBranch(path: string, expected: RemoteBranchTarget) {
+  const target = await getRemoteBranchTarget(path, expected.trackingName);
+  if (target.id !== expected.id || target.remote !== expected.remote || target.ref !== expected.ref) {
+    throw new Error('The remote branch changed. Review it before trying again.');
+  }
+  const destinations = await git(path, ['remote', 'get-url', '--push', '--all', target.remote]);
+  if (destinations.trimEnd().split(/\r?\n/).length !== 1) {
+    throw new Error('This remote has multiple push destinations. Choose a remote with one push destination to delete a branch.');
+  }
+  await git(path, [
+    'push', '--no-mirror', '--no-follow-tags', '--recurse-submodules=no',
+    `--force-with-lease=${target.ref}:${target.id}`, '--delete', '--', target.remote, target.ref,
+  ], { network: true, timeout: 120_000 });
+
+  // Git updates one tracking ref per pushed ref. An additional fetch mapping can leave the selected alias behind.
+  const trackingRef = `refs/remotes/${target.trackingName}`;
+  try {
+    const tip = await git(path, ['rev-parse', '--verify', '--quiet', trackingRef], { onExitOne: 'empty' });
+    if (tip.trim() === target.id) await git(path, ['update-ref', '--no-deref', '-d', trackingRef, target.id]);
+  } catch (reason) {
+    throw new Error(`Remote branch deleted. The local tracking ref could not be refreshed.\n${reason instanceof Error ? reason.message : String(reason)}`);
+  }
 }
 
 export async function getStashes(path: string): Promise<StashEntry[]> {

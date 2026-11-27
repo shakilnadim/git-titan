@@ -3,8 +3,9 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
-import { abortMerge, createCommit, getConflict, getDetails, getDiff, getLocalChanges, getLocalDiff, getStashDetails, getStashDiff, getStashes, mergeBranches, openRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
-import type { ChangeGroup, CommitDetails, ConflictResolution, RemoteAction, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
+import { defaultWslFolder } from './wsl.cjs';
+import { abortMerge, createCommit, deleteRemoteBranch, getConflict, getDetails, getDiff, getLocalChanges, getLocalDiff, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, mergeBranches, openRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import type { ChangeGroup, CommitDetails, ConflictResolution, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
 const dist = join(__dirname, '../../dist');
@@ -131,9 +132,14 @@ app.whenReady().then(() => {
     return session;
   });
 
-  ipcMain.handle('repo:open', async (event) => {
+  ipcMain.handle('repo:open', async (event, wsl = false) => {
     const owner = requireWindow(event);
-    const result = await dialog.showOpenDialog(owner, { title: 'Open Git repository', properties: ['openDirectory'] });
+    if (typeof wsl !== 'boolean' || (wsl && process.platform !== 'win32')) throw new Error('WSL projects are available on Windows.');
+    const defaultPath = wsl ? await defaultWslFolder() : undefined;
+    if (owner.isDestroyed()) return null;
+    const result = await dialog.showOpenDialog(owner, {
+      title: wsl ? 'Open WSL repository' : 'Open Git repository', defaultPath, properties: ['openDirectory'],
+    });
     if (result.canceled || !result.filePaths[0]) return null;
     const opened = await openRepository(result.filePaths[0]);
     if (window !== owner) return null;
@@ -229,12 +235,28 @@ app.whenReady().then(() => {
     if (kind === 'branch') items.push({ id: 'rename-branch', label: 'Rename branch', click: () => {
       if (!owner.isDestroyed()) owner.webContents.send('repo:rename-requested', path, branch);
     } });
+    if (kind === 'remote') items.push({ id: 'delete-remote-branch', label: 'Delete remote branch…', click: () => {
+      if (!owner.isDestroyed()) owner.webContents.send('repo:remote-branch-delete-requested', path, branch);
+    } });
     Menu.buildFromTemplate(items).popup({ window: owner });
   });
 
   ipcMain.handle('repo:rename-branch', (event, path: string, branch: string, newName: string) => mutate(event, path, async () => {
     if (!hasBranch(requireRepository(event, path), branch, 'branch')) throw new Error('This branch is no longer in the repository list.');
     await renameBranch(path, branch, newName);
+    return reloadRepository(path);
+  }));
+
+  ipcMain.handle('repo:remote-branch-target', (event, path: string, branch: string) => {
+    if (!hasBranch(requireRepository(event, path), branch, 'remote')) throw new Error('This remote branch is no longer in the repository list.');
+    return getRemoteBranchTarget(path, branch);
+  });
+
+  ipcMain.handle('repo:delete-remote-branch', (event, path: string, target: RemoteBranchTarget) => mutate(event, path, async () => {
+    if (!target || !hasBranch(requireRepository(event, path), target.trackingName, 'remote')) {
+      throw new Error('This remote branch is no longer in the repository list.');
+    }
+    await deleteRemoteBranch(path, target);
     return reloadRepository(path);
   }));
 
@@ -249,22 +271,25 @@ app.whenReady().then(() => {
     return { ...await reloadRepository(path), error };
   }));
 
-  ipcMain.handle('repo:merge-branches', (event, path: string, source: string, destination: string, expectedBranch: string) => mutate(event, path, async () => {
+  ipcMain.handle('repo:pull-request-sources', (event, path: string) => getPullRequestSources(requireRepository(event, path)));
+
+  ipcMain.handle('repo:merge-branches', (event, path: string, source: string, destination: string, expectedBranch: string, squash = false) => mutate(event, path, async () => {
     const repo = requireRepository(event, path);
-    if (source === destination || !hasBranch(repo, source, 'branch') || !hasBranch(repo, destination, 'branch')) {
+    if (typeof squash !== 'boolean' || source === destination || !hasBranch(repo, source, 'branch') || !hasBranch(repo, destination, 'branch')) {
       throw new Error('Choose two different local branches to merge.');
     }
     let error: string | undefined;
     try {
-      await mergeBranches(path, source, destination, expectedBranch);
+      await mergeBranches(path, source, destination, expectedBranch, squash);
     } catch (reason) {
       error = reason instanceof Error ? reason.message : String(reason);
     }
     return { ...await reloadRepository(path), error };
   }));
 
-  ipcMain.handle('repo:abort-merge', (event, path: string, mergeHead: string) => mutate(event, path, async () => {
-    await abortMerge(path, mergeHead);
+  ipcMain.handle('repo:abort-merge', (event, path: string, expected: string, squash = false) => mutate(event, path, async () => {
+    if (typeof expected !== 'string' || !expected || typeof squash !== 'boolean') throw new Error('Invalid merge state.');
+    await abortMerge(path, expected, squash);
     return reloadRepository(path);
   }));
 

@@ -33,11 +33,14 @@ code, pre { font-family: var(--mono); }
 .repository-tab { display: flex; align-items: center; flex: none; height: 34px; max-width: 210px; padding-right: 4px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); }
 .repository-tab[data-active='true'] { background: var(--selection); border-color: #3c5645; color: #e0e7ec; }
 .tab-label { min-width: 0; height: 100%; padding: 0 9px; border: 0; border-radius: 5px; background: transparent; text-align: left; }
+.wsl-tab-label { margin-right: 4px; padding: 2px 4px; border-radius: 3px; background: #453828; color: #ffdc9f; font-size: 10px; }
 .repository-tab:hover { background: #24312f; }
 .tab-close { width: 22px; height: 22px; }
 .open-button { padding: 8px 14px; border-radius: 6px; border: 1px solid transparent; color: #142118; background: var(--accent); font-weight: 650; white-space: nowrap; }
 .open-button:hover:not(:disabled) { filter: brightness(1.08); }
 .open-button.secondary { margin-left: auto; color: var(--accent); background: #26392e; border-color: #3c5645; }
+.open-repository-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; }
+.open-repository-actions .open-button { margin-left: 0; }
 .repository-actions, .remote-actions { display: flex; align-items: center; gap: 5px; }
 .repository-actions { grid-row: 2; justify-content: center; min-height: 46px; padding: 5px 15px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .action-button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px; border: 1px solid transparent; border-radius: 5px; background: transparent; font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -124,8 +127,20 @@ div.columns > :first-child { padding-left: 12px; }
 .commit-row[aria-pressed='true'] { background: var(--selection); }
 .commit-summary { display: flex; align-items: center; gap: 5px; }
 .ref-label { background: #243450; color: #c0d0fa; max-width: 85px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: 4px; padding: 2px 4px; font-size: 10px; flex: none; }
-.ref-label.branch { background: #2b4736; color: #c4ebc6; }
+.ref-label.branch-badge { display: inline-flex; align-items: center; gap: 4px; max-width: 120px; }
+.branch-badge.local { background: #2b4736; color: #c4ebc6; }
+.branch-badge.both { background: #25433e; color: #c0ecda; }
+.branch-badge-icon { position: relative; flex: none; width: 11px; height: 10px; }
+.branch-badge-icon::before, .branch-badge-icon::after { content: ''; position: absolute; }
+.branch-badge-icon::before { inset: 0; border: 1px solid currentColor; border-radius: 2px; }
+.branch-badge-icon.local::before { bottom: 2px; }
+.branch-badge-icon.local::after { inset: auto 3px 0; height: 1px; background: currentColor; }
+.branch-badge-icon.remote::after { top: 3px; left: 3px; right: 3px; height: 1px; background: currentColor; box-shadow: 0 3px currentColor; }
 .ref-label.tag { background: #493b2d; color: #eccc9f; }
+.ref-label.source-label { max-width: 180px; color: #e2cef9; background: #403152; }
+.history-heading, .graph-source-key { display: inline-flex; align-items: center; gap: 8px; }
+.graph-source-key { color: var(--muted); font-size: 11px; font-weight: 500; white-space: nowrap; }
+.graph-source-key::before { content: ''; width: 16px; border-top: 2px dashed #78828c; }
 .more-refs, .row-meta { color: var(--muted); font-size: 11px; }
 .more-refs { flex: none; }
 
@@ -188,11 +203,25 @@ div.columns > :first-child { padding-left: 12px; }
 .merge-abort-feedback { color: var(--accent); }
 .conflict-file .file-status, .conflict-file .staging-button, .diff-heading .conflict-label { color: #ffd38b; }
 .conflict-resolver { min-height: 0; overflow: auto; display: flex; flex: 1; flex-direction: column; gap: 10px; padding: 12px; }
+.conflict-status { align-self: flex-start; display: flex; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid; border-radius: 5px; font-weight: 600; }
+.conflict-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.conflict-status.unresolved { color: #ffd38b; background: #362b20; border-color: #695139; }
+.conflict-status.resolved { color: #a9e1b6; background: #1e3429; border-color: #385547; }
 .conflict-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.conflict-sides section { overflow: hidden; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); }
-.conflict-sides header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); }
-.conflict-sides h3 { margin: 0; font-size: 13px; }
-.conflict-sides pre { min-height: 54px; max-height: 26vh; overflow: auto; margin: 0; padding: 8px; font: 12px/1.5 var(--mono); }
+.conflict-side { overflow: hidden; border: 1px solid var(--side-border); border-radius: 5px; background: var(--side-body); }
+.conflict-side.current { --side-text: #b5d4ff; --side-border: #385779; --side-heading: #22354c; --side-body: #1a2737; }
+.conflict-side.incoming { --side-text: #a9e6ce; --side-border: #386253; --side-heading: #233e35; --side-body: #1a2e28; }
+.conflict-side header, .conflict-block > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 8px; }
+.conflict-side header { color: var(--side-text); background: var(--side-heading); border-bottom: 1px solid var(--side-border); }
+.conflict-side .refresh-changes { color: var(--side-text); border-color: var(--side-border); background: var(--side-body); }
+.conflict-side .refresh-changes:hover:not(:disabled) { border-color: var(--side-text); }
+.conflict-side h3, .conflict-block h3 { margin: 0; font-size: 13px; }
+.conflict-side pre { min-height: 45px; max-height: 24vh; overflow: auto; margin: 0; padding: 8px; font: 12px/1.5 var(--mono); }
+.conflict-block { flex: none; padding: 0 8px 8px; border: 1px solid #695139; border-radius: 5px; background: #262522; }
+.conflict-block > header { padding-inline: 0; color: #ffd38b; }
+.conflict-block .accept-both { color: inherit; border-color: #695139; background: #362b20; }
+.conflict-block .accept-both:hover:not(:disabled) { border-color: currentColor; }
+.conflict-block .conflict-side pre { max-height: 16vh; }
 .conflict-edit, .conflict-edit label { display: grid; gap: 8px; }
 .conflict-edit textarea { width: 100%; resize: vertical; padding: 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel); color: inherit; font: 12px/1.5 var(--mono); }
 .conflict-working { display: flex; justify-content: flex-end; }

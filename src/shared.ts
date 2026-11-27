@@ -4,6 +4,8 @@ export type Commit = {
   author: string;
   date: string;
   subject: string;
+  squashSource?: string;
+  squashSourceId?: string;
 };
 
 export type Ref = {
@@ -15,6 +17,7 @@ export type Ref = {
 export type Repository = {
   path: string;
   name: string;
+  wslDistro?: string;
   branch: string;
   head: string;
   commits: Commit[];
@@ -26,9 +29,10 @@ export type Repository = {
 
 export type ChangedFile = { status: string; path: string; previousPath?: string };
 export type ChangeGroup = 'staged' | 'unstaged';
-export type LocalChanges = Record<ChangeGroup, ChangedFile[]> & { mergeHead?: string };
+export type LocalChanges = Record<ChangeGroup, ChangedFile[]> & { mergeHead?: string; squashSource?: string };
+export type PullRequestSource = { commitId: string; sourceCommitId?: string; branch: string; number: number; repository: string };
 export type ConflictSide = { id: string; text?: string };
-export type ConflictDetails = { version: string; current?: ConflictSide; incoming?: ConflictSide; workingText?: string };
+export type ConflictDetails = { version: string; markerSize: number; current?: ConflictSide; incoming?: ConflictSide; workingText?: string };
 export type ConflictResolution = { kind: 'current' | 'incoming' | 'working' }
   | { kind: 'edit'; text: string; original: string };
 
@@ -36,6 +40,7 @@ export type RepositoryTab = { path: string; name: string } & ({ repo: Repository
 export type TabSession = { tabs: RepositoryTab[]; activePath: string | null };
 export type RepositoryUpdate = { repo: Repository } | { refreshError: string };
 export type RemoteAction = 'pull' | 'push';
+export type RemoteBranchTarget = { trackingName: string; remote: string; ref: string; id: string };
 export type CommitAgent = 'codex' | 'claude' | 'copilot';
 export type CommitDraft = { title: string; description: string };
 export type StashEntry = { selector: string; id: string; summary: string };
@@ -51,8 +56,9 @@ export type CommitDetails = {
 };
 
 export type Titan = {
+  supportsWsl: boolean;
   session: () => Promise<TabSession>;
-  open: () => Promise<TabSession | null>;
+  open: (wsl?: boolean) => Promise<TabSession | null>;
   activate: (path: string) => Promise<TabSession>;
   close: (path: string) => Promise<TabSession>;
   details: (repository: string, id: string) => Promise<CommitDetails>;
@@ -69,9 +75,13 @@ export type Titan = {
   switchBranch: (repository: string, branch: string, create: boolean) => Promise<RepositoryUpdate>;
   branchMenu: (repository: string, branch: string, kind: 'branch' | 'remote') => Promise<void>;
   onRenameBranch: (listener: (repository: string, branch: string) => void) => () => void;
+  onDeleteRemoteBranch: (listener: (repository: string, branch: string) => void) => () => void;
+  remoteBranchTarget: (repository: string, branch: string) => Promise<RemoteBranchTarget>;
+  deleteRemoteBranch: (repository: string, target: RemoteBranchTarget) => Promise<RepositoryUpdate>;
   renameBranch: (repository: string, branch: string, newName: string) => Promise<RepositoryUpdate>;
-  mergeBranches: (repository: string, source: string, destination: string, expectedBranch: string) => Promise<RepositoryUpdate & { error?: string }>;
-  abortMerge: (repository: string, mergeHead: string) => Promise<RepositoryUpdate>;
+  mergeBranches: (repository: string, source: string, destination: string, expectedBranch: string, squash?: boolean) => Promise<RepositoryUpdate & { error?: string }>;
+  abortMerge: (repository: string, expected: string, squash?: boolean) => Promise<RepositoryUpdate>;
+  pullRequestSources: (repository: string) => Promise<PullRequestSource[]>;
   syncBranch: (repository: string, action: RemoteAction, branch: string, remote?: string) => Promise<RepositoryUpdate & { error?: string }>;
   stashes: (repository: string) => Promise<StashEntry[]>;
   stashMenu: (repository: string, selector: string, id: string) => Promise<void>;
