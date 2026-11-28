@@ -15,6 +15,7 @@ const titan: Titan = {
   activate: (path) => ipcRenderer.invoke('repo:activate', path),
   close: (path) => ipcRenderer.invoke('repo:close', path),
   details: (path, id, manual) => ipcRenderer.invoke('repo:details', path, id, manual),
+  copyCommitSha: (path, id) => ipcRenderer.invoke('repo:copy-commit-sha', path, id),
   diff: (path, id, fileIndex, wholeFile) => ipcRenderer.invoke('repo:diff', path, id, fileIndex, wholeFile),
   changes: (path, manual) => ipcRenderer.invoke('repo:changes', path, manual),
   localLineStats: (path) => ipcRenderer.invoke('repo:local-line-stats', path),

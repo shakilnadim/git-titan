@@ -15,6 +15,20 @@
 }
 
 * { box-sizing: border-box; }
+@media (forced-colors: none) {
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+  ::-webkit-scrollbar-thumb {
+    min-width: 28px;
+    min-height: 28px;
+    border: 2px solid transparent;
+    border-radius: 999px;
+    background: #586975 padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover { background-color: #7b9487; }
+  ::-webkit-scrollbar-thumb:active { background-color: #a0b8aa; }
+}
+
 body { margin: 0; }
 button { color: inherit; font: inherit; cursor: pointer; }
 button:disabled { cursor: default; opacity: .55; }
@@ -30,7 +44,7 @@ code, pre { font-family: var(--mono); }
 .brand-mark i { position: absolute; width: 5px; height: 5px; background: currentColor; border-radius: 100%; left: 7px; top: 5px; }
 .brand-mark i:nth-child(2) { top: 17px; }
 .brand-mark i:nth-child(3) { top: 7px; left: 16px; }
-.repository-tabs { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; overflow-x: auto; padding-block: 3px; scrollbar-width: thin; }
+.repository-tabs { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; overflow-x: auto; padding-block: 3px; }
 .repository-tab { display: flex; align-items: center; flex: none; height: 34px; max-width: 210px; padding-right: 4px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); }
 .repository-tab[data-active='true'] { background: var(--selection); border-color: #3c5645; color: #e0e7ec; }
 .tab-label { min-width: 0; height: 100%; padding: 0 9px; border: 0; border-radius: 5px; background: transparent; text-align: left; }

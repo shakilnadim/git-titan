@@ -771,13 +771,15 @@ function ConflictResolver({ repo, file, onResolved, onError }: {
   </div>;
 }
 
-function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, consumeCommitSelection }: {
+function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, consumeCommitSelection, onSuccess, onError }: {
   repo: Repository;
   commit: Commit;
   pullSource?: PullRequestSource;
   fileIndex?: number;
   onSelectFile: SelectFile;
   consumeCommitSelection: (id: string) => boolean;
+  onSuccess: (text: string) => void;
+  onError: (error: string) => void;
 }) {
   const [details, setDetails] = useState<CommitDetails>();
   const [error, setError] = useState('');
@@ -789,7 +791,13 @@ function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, consumeC
   }, [repo.path, commit.id, consumeCommitSelection]);
 
   return <aside className="inspector" aria-label="Commit details">
-    <div className="pane-heading">Commit details <code title={commit.id}>{commit.id.slice(0, 7)}</code></div>
+    <div className="pane-heading">Commit details
+      <button type="button" className="refresh-changes" aria-label="Copy commit SHA" title={`Copy ${commit.id}`}
+        onClick={() => void window.titan.copyCommitSha(repo.path, commit.id)
+          .then(() => onSuccess('Commit SHA copied.'), (reason) => onError(message(reason)))}>
+        <code>{commit.id.slice(0, 7)}</code>
+      </button>
+    </div>
     <div className="commit-info">
       <h2>{commit.subject || '(no subject)'}</h2>
       <p>{commit.author} <span>·</span> <time dateTime={commit.date}>{longDate.format(new Date(commit.date))}</time></p>
@@ -1330,7 +1338,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
           onReplaceDiff={replaceDiff} onRefresh={clearFile} onCommit={onRepositoryUpdate} onSuccess={showSuccess} onError={setSidebarError} /> :
           stash ? <StashInspector key={stash.id} path={repo.path} stash={stash} selectedFile={file && 'stashId' in file ? file : undefined} onSelectFile={setFile} /> :
           commit ? <Inspector key={`${repo.path}\0${commit.id}`} repo={repo} commit={commit} pullSource={pullSources.get(commit.id)} fileIndex={file && 'commitId' in file ? file.index : undefined}
-            onSelectFile={setFile} consumeCommitSelection={consumeCommitSelection} /> :
+            onSelectFile={setFile} consumeCommitSelection={consumeCommitSelection} onSuccess={showSuccess} onError={setSidebarError} /> :
           <aside className="inspector" aria-label="Commit details"><div className="pane-heading">Commit details</div><p className="panel-note">Select a commit to inspect its changes.</p></aside>}
       </div>
     </div>

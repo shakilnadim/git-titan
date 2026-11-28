@@ -78,6 +78,7 @@ export type Titan = {
   activate: (path: string) => Promise<TabSession>;
   close: (path: string) => Promise<TabSession>;
   details: (repository: string, id: string, manual?: boolean) => Promise<CommitDetails>;
+  copyCommitSha: (repository: string, id: string) => Promise<void>;
   diff: (repository: string, id: string, fileIndex: number, wholeFile?: boolean) => Promise<string>;
   changes: (repository: string, manual?: boolean) => Promise<LocalChanges>;
   localLineStats: (repository: string) => Promise<LocalLineStats>;

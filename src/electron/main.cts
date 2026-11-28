@@ -197,6 +197,10 @@ app.whenReady().then(() => {
     return result;
   });
 
+  ipcMain.handle('repo:copy-commit-sha', (event, path: string, id: string) => {
+    clipboard.writeText(requireCommit(event, path, id).id);
+  });
+
   ipcMain.handle('repo:diff', async (event, path: string, id: string, index: number, wholeFile?: boolean) => {
     const commit = requireCommit(event, path, id);
     const cached = cachedDetails?.path === path && cachedDetails?.id === id

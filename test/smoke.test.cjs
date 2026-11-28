@@ -90,6 +90,15 @@ test('show action commands in each repository tab’s footer history', { timeout
     await output.getByText('No output.', { exact: true }).waitFor();
     await page.getByRole('button', { name: /Initial fixture/ }).click();
     await history.getByRole('button', { name: /show -s .*Exit 0/ }).waitFor();
+    const sha = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+    await app.evaluate(({ clipboard }) => {
+      clipboard.writeText = (text) => { globalThis.copiedCommitSha = text; };
+    });
+    const copySha = page.getByRole('complementary', { name: 'Commit details' }).getByRole('button', { name: 'Copy commit SHA' });
+    assert.equal(await copySha.textContent(), sha.slice(0, 7));
+    await copySha.click();
+    await page.getByRole('status').filter({ hasText: 'Commit SHA copied.' }).waitFor();
+    assert.equal(await app.evaluate(() => globalThis.copiedCommitSha), sha);
 
     await page.getByRole('button', { name: 'Open repository', exact: true }).click();
     await page.getByRole('button', { name: 'other repo', exact: true, pressed: true }).waitFor();
