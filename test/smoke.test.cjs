@@ -472,6 +472,18 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await branchSearch.clear();
     await mainBranch.waitFor();
     await remoteFeature.waitFor();
+    const remoteLimit = references.getByRole('separator', { name: 'Resize remote branches' });
+    const remoteList = references.locator('details').filter({ hasText: 'Remote branches' }).locator('.resizable-list-content');
+    await remoteLimit.press('Home');
+    assert.equal(await remoteList.evaluate((list) => list.clientHeight), 48);
+    assert.ok(await remoteList.evaluate((list) => list.scrollHeight > list.clientHeight));
+    await dragDivider(remoteLimit, 0, 20);
+    assert.equal(await remoteList.evaluate((list) => getComputedStyle(list).maxHeight), '68px');
+    const localLimit = references.getByRole('separator', { name: 'Resize local branches' });
+    assert.equal(await localLimit.getAttribute('aria-valuenow'), '180');
+    await localLimit.press('ArrowUp');
+    await references.getByRole('separator', { name: 'Resize stashes' }).press('ArrowUp');
+    await references.getByRole('separator', { name: 'Resize tags' }).press('ArrowDown');
     const actions = page.getByRole('group', { name: 'Repository actions' });
     const newBranch = actions.getByRole('button', { name: 'New branch', exact: true });
     const tabBar = await page.getByRole('group', { name: 'Open repositories' }).boundingBox();
@@ -631,6 +643,22 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await localRow.click();
 
     await local.getByRole('button', { name: 'Refresh' }).click();
+    const stagedLimit = staged.getByRole('separator', { name: 'Resize staged files' });
+    const unstagedLimit = unstaged.getByRole('separator', { name: 'Resize unstaged files' });
+    const stagedList = staged.locator('.resizable-list-content');
+    const unstagedList = unstaged.locator('.resizable-list-content');
+    assert.equal(await stagedList.evaluate((list) => getComputedStyle(list).maxHeight), '180px');
+    assert.equal(await unstagedList.evaluate((list) => getComputedStyle(list).maxHeight), '180px');
+    await stagedLimit.press('Home');
+    assert.equal(await stagedList.evaluate((list) => list.clientHeight), 48);
+    assert.ok(await stagedList.evaluate((list) => list.scrollHeight > list.clientHeight));
+    await dragDivider(stagedLimit, 0, 20);
+    assert.equal(await stagedList.evaluate((list) => getComputedStyle(list).maxHeight), '68px');
+    assert.equal(await unstagedList.evaluate((list) => getComputedStyle(list).maxHeight), '180px');
+    await unstagedLimit.press('Home');
+    await unstagedLimit.press('ArrowDown');
+    assert.equal(await unstagedList.evaluate((list) => list.clientHeight), 58);
+    assert.ok(await unstagedList.evaluate((list) => list.scrollHeight > list.clientHeight));
     await staged.locator('button.file').filter({ hasText: 'plan.txt' }).click();
     await diff.getByText('+Staged line', { exact: true }).waitFor();
     assert.equal(await diff.getByText('+Unstaged line', { exact: true }).count(), 0);
@@ -767,6 +795,40 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     assert.ok(Math.abs(paneSizes.commit - initialFormHeight - 25) < 1);
 
     const shell = page.locator('.shell');
+    const sidebarFits = await shell.evaluate((element) => {
+      const sidebars = [...element.querySelectorAll('.sidebar, .local-inspector')].filter((sidebar) => sidebar.offsetHeight > 0);
+      const lists = sidebars.flatMap((sidebar) => [...sidebar.querySelectorAll('.resizable-list-content')]);
+      const extraRows = lists.map((list) => {
+        const rows = document.createElement('div');
+        rows.style.height = '1000px';
+        list.append(rows);
+        list.parentElement.style.setProperty('--drag-list-height', '800px');
+        return rows;
+      });
+      element.style.height = '540px';
+      try {
+        return sidebars.map((sidebar) => {
+          const bounds = sidebar.getBoundingClientRect();
+          const sections = [...sidebar.querySelectorAll('.pane-divider, .commit-form, summary')];
+          return {
+            name: sidebar.getAttribute('aria-label'),
+            fits: sidebar.scrollHeight <= sidebar.clientHeight + 1 &&
+              sections.every((section) => section.getBoundingClientRect().bottom <= bounds.bottom + 1),
+            scrolls: [...sidebar.querySelectorAll('.resizable-list-content')].every((list) =>
+              list.clientHeight > 0 && list.scrollHeight > list.clientHeight),
+          };
+        });
+      } finally {
+        element.style.removeProperty('height');
+        lists.forEach((list) => list.parentElement.style.removeProperty('--drag-list-height'));
+        extraRows.forEach((rows) => rows.remove());
+      }
+    });
+    assert.deepEqual(sidebarFits, [
+      { name: 'Repository references', fits: true, scrolls: true },
+      { name: 'Local changes', fits: true, scrolls: true },
+    ]);
+
     await shell.evaluate((element) => { element.style.width = '780px'; });
     assert.ok((await references.boundingBox()).width < paneSizes.references);
     assert.ok((await form.boundingBox()).width < paneSizes.details);
@@ -794,9 +856,14 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await page.getByRole('region', { name: 'Commit history' }).getByRole('button', { name: /Commit staged plan/ }).waitFor();
     assert.equal((await page.getByRole('complementary', { name: 'Repository references' }).boundingBox()).width, paneSizes.references);
     assert.equal((await page.getByRole('complementary', { name: 'Commit details' }).boundingBox()).width, paneSizes.details);
+    for (const [name, height] of [['local branches', '170'], ['remote branches', '68'], ['stashes', '210'], ['tags', '190']]) {
+      assert.equal(await page.getByRole('separator', { name: `Resize ${name}` }).getAttribute('aria-valuenow'), height);
+    }
     await page.getByRole('button', { name: 'Local Changes', exact: true }).click();
     await page.getByRole('separator', { name: 'Resize commit form' }).waitFor();
     assert.equal((await page.locator('.workspace:visible .commit-form').boundingBox()).height, paneSizes.commit);
+    assert.equal(await page.getByRole('separator', { name: 'Resize staged files' }).getAttribute('aria-valuenow'), '68');
+    assert.equal(await page.getByRole('separator', { name: 'Resize unstaged files' }).getAttribute('aria-valuenow'), '58');
     await tabs.getByRole('button', { name: 'Close sample repo' }).click();
     await tabs.getByRole('button', { name: 'empty repo', exact: true, pressed: true }).waitFor();
   } finally {

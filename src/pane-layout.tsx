@@ -1,10 +1,30 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
 const storageKey = 'git-titan.pane-sizes';
-type Pane = 'references' | 'details' | 'commit' | 'conflict';
+const listPanes = {
+  staged: { label: 'Resize staged files', initial: 180 },
+  unstaged: { label: 'Resize unstaged files', initial: 180 },
+  stash: { label: 'Resize stashes', initial: 220 },
+  branch: { label: 'Resize local branches', initial: 180 },
+  remote: { label: 'Resize remote branches', initial: 180 },
+  tag: { label: 'Resize tags', initial: 180 },
+};
+const listHeight = { min: 48, max: 800 };
+const split = {
+  references: { label: 'Resize References', min: 170, otherMin: 300, trailing: false, horizontal: false },
+  details: { label: 'Resize details', min: 280, otherMin: 300, trailing: true, horizontal: false },
+  commit: { label: 'Resize commit form', min: 140, otherMin: 96, trailing: true, horizontal: true },
+  conflict: { label: 'Resize conflict comparison', min: 0.25, otherMin: 0.25, trailing: false, horizontal: false },
+};
+type ListPane = keyof typeof listPanes;
+type Pane = keyof typeof split | ListPane;
 type PaneSizes = Partial<Record<Pane, number>>;
-const panes: Pane[] = ['references', 'details', 'commit', 'conflict'];
-const PaneLayout = createContext<(pane: Pane, size: number) => void>(() => {});
+const panes = [...Object.keys(split), ...Object.keys(listPanes)] as Pane[];
+const PaneLayout = createContext({ sizes: {} as PaneSizes, save: (_pane: Pane, _size: number) => {} });
+
+function isListPane(pane: Pane): pane is ListPane {
+  return Object.hasOwn(listPanes, pane);
+}
 
 function readSizes(): PaneSizes {
   const sizes: PaneSizes = {};
@@ -44,26 +64,34 @@ export function PaneLayoutProvider({ children }: { children: ReactNode }) {
     '--conflict-ratio': sizes.conflict,
   } as CSSProperties;
 
-  return <PaneLayout.Provider value={save}><main className="shell" style={style}>{children}</main></PaneLayout.Provider>;
+  return <PaneLayout.Provider value={{ sizes, save }}><main className="shell" style={style}>{children}</main></PaneLayout.Provider>;
 }
 
-const split = {
-  references: { label: 'Resize References', min: 170, otherMin: 300, trailing: false, horizontal: false },
-  details: { label: 'Resize details', min: 280, otherMin: 300, trailing: true, horizontal: false },
-  commit: { label: 'Resize commit form', min: 140, otherMin: 96, trailing: true, horizontal: true },
-  conflict: { label: 'Resize conflict comparison', min: 0.25, otherMin: 0.25, trailing: false, horizontal: false },
-};
+export function ResizableList({ pane, children }: { pane: ListPane; children: ReactNode }) {
+  const { sizes } = useContext(PaneLayout);
+  const style = { '--list-height': `${sizes[pane] ?? listPanes[pane].initial}px` } as CSSProperties;
+  return <div className="resizable-list" style={style}>
+    <div className="resizable-list-content">{children}</div>
+    <PaneDivider pane={pane} />
+  </div>;
+}
 
 export function PaneDivider({ pane }: { pane: Pane }) {
-  const save = useContext(PaneLayout);
+  const { sizes, save } = useContext(PaneLayout);
   const divider = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; position: number; size: number; total: number; next: number }>(null);
   const [percentage, setPercentage] = useState(50);
-  const { label, min, otherMin, trailing, horizontal } = split[pane];
+  const list = isListPane(pane);
+  const { label, min, otherMin, trailing, horizontal } = list
+    ? { label: listPanes[pane].label, min: listHeight.min, otherMin: 0, trailing: false, horizontal: true }
+    : split[pane];
   const dimension = horizontal ? 'height' : 'width';
   const direction = trailing ? -1 : 1;
+  const heightLimit = list ? sizes[pane] ?? listPanes[pane].initial : undefined;
+  const dragProperty = list ? '--drag-list-height' : `--drag-${pane}`;
 
   useLayoutEffect(() => {
+    if (list) return;
     const handle = divider.current!;
     const before = handle.previousElementSibling!;
     const after = handle.nextElementSibling!;
@@ -75,9 +103,10 @@ export function PaneDivider({ pane }: { pane: Pane }) {
     observer.observe(before);
     observer.observe(after);
     return () => observer.disconnect();
-  }, [dimension, trailing]);
+  }, [dimension, trailing, list]);
 
   function measure(handle: HTMLDivElement) {
+    if (heightLimit !== undefined) return { size: heightLimit, total: listHeight.max };
     const before = handle.previousElementSibling!.getBoundingClientRect()[dimension];
     const after = handle.nextElementSibling!.getBoundingClientRect()[dimension];
     return { size: trailing ? after : before, total: before + after };
@@ -93,7 +122,10 @@ export function PaneDivider({ pane }: { pane: Pane }) {
   }
 
   return <div ref={divider} className={`pane-divider divider-${pane}`} role="separator" tabIndex={0}
-    aria-label={label} aria-orientation={horizontal ? 'horizontal' : 'vertical'} aria-valuenow={percentage}
+    aria-label={label} aria-orientation={horizontal ? 'horizontal' : 'vertical'} aria-valuenow={heightLimit ?? percentage}
+    aria-valuemin={list ? min : undefined} aria-valuemax={list ? listHeight.max : undefined}
+    aria-valuetext={list ? `${heightLimit} pixels maximum` : undefined}
+    title={list ? `${label} (${heightLimit} px maximum)` : undefined}
     onPointerDown={(event) => {
       if (event.button !== 0 || drag.current) return;
       const handle = event.currentTarget;
@@ -109,7 +141,7 @@ export function PaneDivider({ pane }: { pane: Pane }) {
       active.next = constrain(active.size + direction * (position - active.position), active.total);
       const handle = event.currentTarget;
       handle.dataset.dragging = '';
-      dragTarget(handle).style.setProperty(`--drag-${pane}`, pane === 'conflict' ? String(active.next) : `${active.next}px`);
+      dragTarget(handle).style.setProperty(dragProperty, pane === 'conflict' ? String(active.next) : `${active.next}px`);
     }}
     onLostPointerCapture={(event) => {
       const active = drag.current;
@@ -118,7 +150,7 @@ export function PaneDivider({ pane }: { pane: Pane }) {
       const handle = event.currentTarget;
       if (handle.hasAttribute('data-dragging')) {
         delete handle.dataset.dragging;
-        dragTarget(handle).style.removeProperty(`--drag-${pane}`);
+        dragTarget(handle).style.removeProperty(dragProperty);
         save(pane, active.next);
       }
     }}

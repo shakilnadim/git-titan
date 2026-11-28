@@ -2,7 +2,7 @@ import { Activity, Fragment, useCallback, useEffect, useId, useMemo, useRef, use
 import { createRoot } from 'react-dom/client';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
 import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
-import { PaneDivider, PaneLayoutProvider } from './pane-layout';
+import { PaneDivider, PaneLayoutProvider, ResizableList } from './pane-layout';
 import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, LocalLineStats, PullRequestSource, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
 import './style.css';
 
@@ -193,22 +193,24 @@ function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, 
         <button type="submit" className="refresh-changes" disabled={busy}>Save stash</button>
       </div>
     </form>}
-    {stashes?.length ? <ul className="stash-list">
-      {stashes.map((entry) => <li key={`${entry.selector}:${entry.id}`} onContextMenu={(event) => controls.menu(event, entry)}>
-        <button type="button" className="stash-select" aria-pressed={sameStash(selected, entry)} onClick={() => onSelect(entry)}>
-          <code title={entry.id}>{entry.selector}</code>
-          <span className="truncate" title={entry.summary}>{entry.summary}</span>
-        </button>
-        <div className="stash-actions">
-          <button type="button" className="refresh-changes" disabled={busy} aria-label={`Apply ${entry.selector}`}
-            onClick={() => void run({ kind: 'apply', selector: entry.selector, id: entry.id })}>Apply</button>
-          <button type="button" className="refresh-changes" disabled={busy} aria-label={`Pop ${entry.selector}`}
-            onClick={() => void run({ kind: 'pop', selector: entry.selector, id: entry.id })}>Pop</button>
-          <button type="button" className="refresh-changes" disabled={busy} aria-label={`Remove ${entry.selector}`}
-            onClick={() => controls.remove(entry)}>Remove</button>
-        </div>
-      </li>)}
-    </ul> : null}
+    <ResizableList pane="stash">
+      {stashes?.length ? <ul className="stash-list">
+        {stashes.map((entry) => <li key={`${entry.selector}:${entry.id}`} onContextMenu={(event) => controls.menu(event, entry)}>
+          <button type="button" className="stash-select" aria-pressed={sameStash(selected, entry)} onClick={() => onSelect(entry)}>
+            <code title={entry.id}>{entry.selector}</code>
+            <span className="truncate" title={entry.summary}>{entry.summary}</span>
+          </button>
+          <div className="stash-actions">
+            <button type="button" className="refresh-changes" disabled={busy} aria-label={`Apply ${entry.selector}`}
+              onClick={() => void run({ kind: 'apply', selector: entry.selector, id: entry.id })}>Apply</button>
+            <button type="button" className="refresh-changes" disabled={busy} aria-label={`Pop ${entry.selector}`}
+              onClick={() => void run({ kind: 'pop', selector: entry.selector, id: entry.id })}>Pop</button>
+            <button type="button" className="refresh-changes" disabled={busy} aria-label={`Remove ${entry.selector}`}
+              onClick={() => controls.remove(entry)}>Remove</button>
+          </div>
+        </li>)}
+      </ul> : null}
+    </ResizableList>
   </details>;
 }
 
@@ -393,55 +395,57 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
         setOpenBranches((current) => current[kind] === open ? current : { ...current, [kind]: open });
       }}>
         <summary>{label}<span>{count}</span></summary>
-        {query && kind !== 'tag' && count === 0 && <p className="panel-note">No matching {label.toLowerCase()}.</p>}
-        {currentWithoutCommits && <button type="button" className="reference" aria-current="true" title="Current branch · No commits yet"
-          onContextMenu={(event) => void openBranchMenu(event, currentWithoutCommits, 'branch')}>
-          <span className="ref-icon branch" aria-hidden="true">⑂</span>
-          <span className="truncate">{currentWithoutCommits}</span>
-          <span className="head-dot" role="img" aria-label="Current branch" />
-        </button>}
-        {refs.map((ref) => {
-          const local = ref.kind === 'branch';
-          const current = local && ref.name === repo.branch;
-          const visible = available.has(ref.id);
-          return <button className="reference" key={ref.name} type="button" data-merge-target={local && dropTarget === ref.name ? '' : undefined}
-            disabled={local ? busy : ref.kind === 'tag' && !visible} aria-current={(local ? current : ref.id === selected) ? 'true' : undefined}
-            title={local ? `${ref.name} · ${current ? 'Current branch' : 'Double-click or press Enter to switch'} · Drag onto a local branch to merge` : visible ? ref.name : `${ref.name} is outside the loaded history`}
-            draggable={local && !busy}
-            onDragStart={local ? (event) => {
-              dragSource.current = ref.name;
-              event.dataTransfer.effectAllowed = 'move';
-              event.dataTransfer.setData(branchDragType, ref.name);
-            } : undefined}
-            onDragEnd={local ? endBranchDrag : undefined}
-            onDragOver={local ? (event) => {
-              if (busy || !dragSource.current || dragSource.current === ref.name || !event.dataTransfer.types.includes(branchDragType)) return;
-              event.preventDefault();
-              event.dataTransfer.dropEffect = 'move';
-              setDropTarget(ref.name);
-            } : undefined}
-            onDragLeave={local ? (event) => {
-              if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-              setDropTarget((target) => target === ref.name ? undefined : target);
-            } : undefined}
-            onDrop={local ? (event) => {
-              const source = event.dataTransfer.getData(branchDragType);
-              if (busy || !source || source !== dragSource.current || source === ref.name) return;
-              event.preventDefault();
-              setMerge({ source, destination: ref.name, currentBranch: repo.branch });
-              endBranchDrag();
-            } : undefined}
-            onClick={(event) => {
-              if (local && event.detail === 0 && !current) void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch');
-              else if (visible) onSelect(ref.id);
-            }}
-            onDoubleClick={local && !current ? () => void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch') : undefined}
-            onContextMenu={ref.kind === 'tag' ? undefined : (event) => void openBranchMenu(event, ref.name, local ? 'branch' : 'remote')}>
-            <span className={`ref-icon ${ref.kind}`} aria-hidden="true">{ref.kind === 'tag' ? '◇' : '⑂'}</span>
-            <span className="truncate">{ref.name}</span>
-            {current && <span className="head-dot" aria-hidden="true" />}
-          </button>;
-        })}
+        <ResizableList pane={kind}>
+          {query && kind !== 'tag' && count === 0 && <p className="panel-note">No matching {label.toLowerCase()}.</p>}
+          {currentWithoutCommits && <button type="button" className="reference" aria-current="true" title="Current branch · No commits yet"
+            onContextMenu={(event) => void openBranchMenu(event, currentWithoutCommits, 'branch')}>
+            <span className="ref-icon branch" aria-hidden="true">⑂</span>
+            <span className="truncate">{currentWithoutCommits}</span>
+            <span className="head-dot" role="img" aria-label="Current branch" />
+          </button>}
+          {refs.map((ref) => {
+            const local = ref.kind === 'branch';
+            const current = local && ref.name === repo.branch;
+            const visible = available.has(ref.id);
+            return <button className="reference" key={ref.name} type="button" data-merge-target={local && dropTarget === ref.name ? '' : undefined}
+              disabled={local ? busy : ref.kind === 'tag' && !visible} aria-current={(local ? current : ref.id === selected) ? 'true' : undefined}
+              title={local ? `${ref.name} · ${current ? 'Current branch' : 'Double-click or press Enter to switch'} · Drag onto a local branch to merge` : visible ? ref.name : `${ref.name} is outside the loaded history`}
+              draggable={local && !busy}
+              onDragStart={local ? (event) => {
+                dragSource.current = ref.name;
+                event.dataTransfer.effectAllowed = 'move';
+                event.dataTransfer.setData(branchDragType, ref.name);
+              } : undefined}
+              onDragEnd={local ? endBranchDrag : undefined}
+              onDragOver={local ? (event) => {
+                if (busy || !dragSource.current || dragSource.current === ref.name || !event.dataTransfer.types.includes(branchDragType)) return;
+                event.preventDefault();
+                event.dataTransfer.dropEffect = 'move';
+                setDropTarget(ref.name);
+              } : undefined}
+              onDragLeave={local ? (event) => {
+                if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+                setDropTarget((target) => target === ref.name ? undefined : target);
+              } : undefined}
+              onDrop={local ? (event) => {
+                const source = event.dataTransfer.getData(branchDragType);
+                if (busy || !source || source !== dragSource.current || source === ref.name) return;
+                event.preventDefault();
+                setMerge({ source, destination: ref.name, currentBranch: repo.branch });
+                endBranchDrag();
+              } : undefined}
+              onClick={(event) => {
+                if (local && event.detail === 0 && !current) void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch');
+                else if (visible) onSelect(ref.id);
+              }}
+              onDoubleClick={local && !current ? () => void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch') : undefined}
+              onContextMenu={ref.kind === 'tag' ? undefined : (event) => void openBranchMenu(event, ref.name, local ? 'branch' : 'remote')}>
+              <span className={`ref-icon ${ref.kind}`} aria-hidden="true">{ref.kind === 'tag' ? '◇' : '⑂'}</span>
+              <span className="truncate">{ref.name}</span>
+              {current && <span className="head-dot" aria-hidden="true" />}
+            </button>;
+          })}
+        </ResizableList>
       </details>;
     })}
   </aside>;
@@ -749,9 +753,11 @@ function StashInspector({ path, stash, selectedFile, onSelectFile }: {
       {stashGroups.every(({ group }) => details[group].length === 0) && <p className="panel-note">No changed files.</p>}
       {stashGroups.map(({ group, label }) => details[group].length > 0 && <section key={group} aria-label={`${label} files`}>
         <div className="files-heading">{label} files <span>{details[group].length}</span></div>
-        {details[group].map((file, index) => <FileButton key={file.path} file={file}
-          selected={selectedFile?.stashGroup === group && selectedFile.index === index}
-          onClick={() => onSelectFile({ stashId: stash.id, stashGroup: group, index, path: file.path })} />)}
+        <div className="file-group-content">
+          {details[group].map((file, index) => <FileButton key={file.path} file={file}
+            selected={selectedFile?.stashGroup === group && selectedFile.index === index}
+            onClick={() => onSelectFile({ stashId: stash.id, stashGroup: group, index, path: file.path })} />)}
+        </div>
       </section>)}
     </div>}
   </aside>;
@@ -859,32 +865,36 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
     {changes && <div className="files">
       {hasConflicts && <section aria-label="Conflicted files">
         <div className="files-heading conflict-heading">Conflicted files <span>{conflicts.length}</span></div>
-        {conflicts.map((file) => <div className="local-file-row conflict-file" key={file.path}>
-          <FileButton file={file} selected={Boolean(selectedFile && 'group' in selectedFile && selectedFile.group === 'unstaged' && selectedFile.path === file.path)}
-            onClick={() => onSelectFile({ group: 'unstaged', path: file.path })} />
-          <button type="button" className="staging-button" aria-label={`Resolve ${file.path}`}
-            onClick={() => onSelectFile({ group: 'unstaged', path: file.path })}>Resolve</button>
-        </div>)}
+        <div className="file-group-content">
+          {conflicts.map((file) => <div className="local-file-row conflict-file" key={file.path}>
+            <FileButton file={file} selected={Boolean(selectedFile && 'group' in selectedFile && selectedFile.group === 'unstaged' && selectedFile.path === file.path)}
+              onClick={() => onSelectFile({ group: 'unstaged', path: file.path })} />
+            <button type="button" className="staging-button" aria-label={`Resolve ${file.path}`}
+              onClick={() => onSelectFile({ group: 'unstaged', path: file.path })}>Resolve</button>
+          </div>)}
+        </div>
       </section>}
       {groups.map(({ group, label }) => {
         const files = changes[group].filter(({ status }) => status !== 'U');
         return <section key={group} aria-label={label}>
-        <div className="files-heading">{label} <span className="file-group-actions">
-          {files.length}
-          <button type="button" className="staging-button" disabled={Boolean(operation) || files.length === 0 || (group === 'unstaged' && hasConflicts)}
-            onClick={() => changeStaging(group)}>{group === 'staged' ? 'Unstage All' : 'Stage All'}</button>
-        </span></div>
-        {files.length === 0 && <p className="panel-note">No {group} changes.</p>}
-        {files.map((file) => {
-          const action = group === 'staged' ? 'Unstage' : 'Stage';
-          return <div className="local-file-row" key={file.path}>
-            <FileButton file={file} disabled={Boolean(operation)}
-              selected={Boolean(selectedFile && 'group' in selectedFile && selectedFile.group === group && selectedFile.path === file.path)}
-              onClick={() => onSelectFile({ group, path: file.path })} />
-            <button type="button" className="staging-button" aria-label={`${action} ${file.path}`} disabled={Boolean(operation)}
-              onClick={() => changeStaging(group, file.path)}>{action}</button>
-          </div>;
-        })}
+          <div className="files-heading">{label} <span className="file-group-actions">
+            {files.length}
+            <button type="button" className="staging-button" disabled={Boolean(operation) || files.length === 0 || (group === 'unstaged' && hasConflicts)}
+              onClick={() => changeStaging(group)}>{group === 'staged' ? 'Unstage All' : 'Stage All'}</button>
+          </span></div>
+          <ResizableList pane={group}>
+            {files.length === 0 && <p className="panel-note">No {group} changes.</p>}
+            {files.map((file) => {
+              const action = group === 'staged' ? 'Unstage' : 'Stage';
+              return <div className="local-file-row" key={file.path}>
+                <FileButton file={file} disabled={Boolean(operation)}
+                  selected={Boolean(selectedFile && 'group' in selectedFile && selectedFile.group === group && selectedFile.path === file.path)}
+                  onClick={() => onSelectFile({ group, path: file.path })} />
+                <button type="button" className="staging-button" aria-label={`${action} ${file.path}`} disabled={Boolean(operation)}
+                  onClick={() => changeStaging(group, file.path)}>{action}</button>
+              </div>;
+            })}
+          </ResizableList>
         </section>;
       })}
     </div>}
