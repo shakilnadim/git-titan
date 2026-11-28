@@ -168,9 +168,6 @@ div.columns > :first-child { padding-left: 12px; }
 }
 .ref-label.tag { background: #493b2d; color: #eccc9f; }
 .ref-label.source-label { max-width: 180px; color: #e2cef9; background: #403152; }
-.history-heading, .graph-source-key { display: inline-flex; align-items: center; gap: 8px; }
-.graph-source-key { color: var(--muted); font-size: 11px; font-weight: 500; white-space: nowrap; }
-.graph-source-key::before { content: ''; width: 16px; border-top: 2px dashed #78828c; }
 .more-refs, .row-meta { color: var(--muted); font-size: 11px; }
 .more-refs { flex: none; }
 

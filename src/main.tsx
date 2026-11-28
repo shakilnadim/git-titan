@@ -1,4 +1,4 @@
-import { Activity, Fragment, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
+import { Activity, Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CommandHistory } from './command-history';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
@@ -144,9 +144,32 @@ function GraphCell({ row, width }: { row: GraphRow; width: number }) {
   return <canvas aria-hidden="true" ref={canvas} style={{ width, height: rowHeight }} />;
 }
 
-function StashSection({ stashes, selected, showForm, closeForm, onSelect, controls }: {
+type ReferenceSection = 'stash' | 'branch' | 'remote' | 'tag';
+type RepositorySection = ReferenceSection | 'commands';
+
+function readSectionOpen(path: string, section: RepositorySection) {
+  try {
+    const saved = localStorage.getItem(`git-titan.sections.${section}.${path}`);
+    if (saved === 'open' || saved === 'closed') return saved === 'open';
+  } catch {
+    // Use the default when storage is unavailable.
+  }
+  return section !== 'commands';
+}
+
+function saveSectionOpen(path: string, section: RepositorySection, open: boolean) {
+  try {
+    localStorage.setItem(`git-titan.sections.${section}.${path}`, open ? 'open' : 'closed');
+  } catch {
+    // Keep the setting in memory for the current session.
+  }
+}
+
+function StashSection({ stashes, selected, open, onOpenChange, showForm, closeForm, onSelect, controls }: {
   stashes?: StashEntry[];
   selected?: StashEntry;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   showForm: boolean;
   closeForm: () => void;
   onSelect: (entry: StashEntry) => void;
@@ -158,9 +181,7 @@ function StashSection({ stashes, selected, showForm, closeForm, onSelect, contro
   const section = useRef<HTMLDetailsElement>(null);
 
   useEffect(() => {
-    if (!showForm || !section.current) return;
-    section.current.open = true;
-    section.current.querySelector('input')?.focus();
+    if (showForm) section.current?.querySelector('input')?.focus();
   }, [showForm]);
 
   async function saveStash() {
@@ -171,7 +192,12 @@ function StashSection({ stashes, selected, showForm, closeForm, onSelect, contro
     }
   }
 
-  return <details className="stash-section" ref={section} open>
+  return <details className="stash-section" ref={section} open={open || showForm} onToggle={(event) => {
+    const next = event.currentTarget.open;
+    if (next === (open || showForm)) return;
+    onOpenChange(next);
+    if (!next && showForm) closeForm();
+  }}>
     <summary>Stashes {stashes && <span>{stashes.length}</span>}</summary>
     {showForm && <form className="branch-form stash-form" onSubmit={(event) => {
       event.preventDefault();
@@ -228,11 +254,29 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
   const [branchToDelete, setBranchToDelete] = useState<BranchDeletion>();
   const [dropTarget, setDropTarget] = useState<string>();
   const [branchSearch, setBranchSearch] = useState('');
-  const [openBranches, setOpenBranches] = useState({ branch: true, remote: true });
+  const [openSections, setOpenSections] = useState(() => ({
+    stash: readSectionOpen(repo.path, 'stash'),
+    branch: readSectionOpen(repo.path, 'branch'),
+    remote: readSectionOpen(repo.path, 'remote'),
+    tag: readSectionOpen(repo.path, 'tag'),
+  }));
   const dragSource = useRef<string | null>(null);
+  const currentBranchButton = useRef<HTMLButtonElement>(null);
   const available = new Set(repo.commits.map(({ id }) => id));
   const query = branchSearch.trim().toLowerCase();
   const groups = [{ label: 'Local branches', kind: 'branch' }, { label: 'Remote branches', kind: 'remote' }, { label: 'Tags', kind: 'tag' }] as const;
+
+  useLayoutEffect(() => {
+    if (openSections.branch && !query) {
+      currentBranchButton.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [repo.branch, openSections.branch, query]);
+
+  function setSectionOpen(section: ReferenceSection, open: boolean) {
+    if (openSections[section] === open) return;
+    setOpenSections((current) => ({ ...current, [section]: open }));
+    saveSectionOpen(repo.path, section, open);
+  }
 
   useEffect(() => window.titan.onRenameBranch((path, branch) => {
     if (path !== repo.path || busy) return;
@@ -335,11 +379,7 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
     <div className="pane-heading">References</div>
     <div className="branch-search">
       <input type="search" aria-label="Search branches" placeholder="Search branches…" value={branchSearch}
-        onChange={(event) => {
-          const value = event.currentTarget.value;
-          setBranchSearch(value);
-          if (value.trim()) setOpenBranches({ branch: true, remote: true });
-        }} />
+        onChange={(event) => setBranchSearch(event.currentTarget.value)} />
     </div>
     {merge && <Popup heading="Merge branches" onDismiss={() => setMerge(undefined)} actions={<>
       <button type="button" className="open-button secondary" autoFocus onClick={() => setMerge(undefined)}>Cancel</button>
@@ -374,21 +414,22 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
         </button>
       </div>
     </form>}
-    <StashSection stashes={stashes} selected={selectedStash} showForm={actionForm?.mode === 'stash'}
+    <StashSection stashes={stashes} selected={selectedStash} open={openSections.stash} onOpenChange={(open) => setSectionOpen('stash', open)}
+      showForm={actionForm?.mode === 'stash'}
       onSelect={onSelectStash} controls={stashControls}
       closeForm={() => setActionForm((current) => current?.mode === 'stash' ? undefined : current)} />
     {groups.map(({ label, kind }) => {
       const refs = repo.refs.filter((ref) => ref.kind === kind && (kind === 'tag' || ref.name.toLowerCase().includes(query)));
       const currentWithoutCommits = kind === 'branch' && !repo.head && repo.branch.toLowerCase().includes(query) ? repo.branch : '';
       const count = refs.length + Number(Boolean(currentWithoutCommits));
-      return <details key={kind} open={kind === 'tag' || openBranches[kind]} onToggle={kind === 'tag' ? undefined : (event) => {
-        const open = event.currentTarget.open;
-        setOpenBranches((current) => current[kind] === open ? current : { ...current, [kind]: open });
+      const open = openSections[kind] || (kind !== 'tag' && Boolean(query));
+      return <details key={kind} open={open} onToggle={(event) => {
+        if (event.currentTarget.open !== open) setSectionOpen(kind, event.currentTarget.open);
       }}>
         <summary>{label}<span>{count}</span></summary>
         <ResizableList pane={kind}>
           {query && kind !== 'tag' && count === 0 && <p className="panel-note">No matching {label.toLowerCase()}.</p>}
-          {currentWithoutCommits && <button type="button" className="reference" aria-current="true" title="Current branch · No commits yet"
+          {currentWithoutCommits && <button ref={currentBranchButton} type="button" className="reference" aria-current="true" title="Current branch · No commits yet"
             onContextMenu={(event) => void openBranchMenu(event, currentWithoutCommits, 'branch')}>
             <span className="ref-icon branch" aria-hidden="true">⑂</span>
             <span className="truncate">{currentWithoutCommits}</span>
@@ -398,7 +439,7 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
             const local = ref.kind === 'branch';
             const current = local && ref.name === repo.branch;
             const visible = available.has(ref.id);
-            return <button className="reference" key={ref.name} type="button" data-merge-target={local && dropTarget === ref.name ? '' : undefined}
+            return <button className="reference" key={ref.name} ref={current ? currentBranchButton : undefined} type="button" data-merge-target={local && dropTarget === ref.name ? '' : undefined}
               disabled={local ? busy : ref.kind === 'tag' && !visible} aria-current={(local ? current : ref.id === selected) ? 'true' : undefined}
               title={local ? `${ref.name} · ${current ? 'Current branch' : 'Double-click or press Enter to switch'} · Drag onto a local branch to merge` : visible ? ref.name : `${ref.name} is outside the loaded history`}
               draggable={local && !busy}
@@ -484,28 +525,26 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
   }, [repo.refs, repo.remotes]);
 
   return <section className="history" aria-label="Commit history" inert={covered}>
-    <div className="pane-heading"><span className="history-heading">Commit history
-      {graph.connectedSources.size > 0 && <span className="graph-source-key" title="Dashed lines connect results to their source commits">Source link</span>}
-    </span>
+    <div className="pane-heading"><span>Commit history</span>
       {repo.remotes.length > 0 && <button type="button" className="refresh-changes" disabled={loadingSources} onClick={onLoadSources}
         title="Look up source branches for merged GitHub pull requests">{loadingSources ? 'Loading PR sources…' : 'Load GitHub PR sources'}</button>}
     </div>
     <div className="history-scroll">
         <div className="columns" style={columnStyle}><span style={{ width: graph.width }}>Graph</span><span>Commit</span><span>Author</span><span>Date</span><span>SHA</span></div>
-        {localFiles !== undefined && <button type="button" className="graph-work-row columns" style={columnStyle}
-          aria-label="Local Changes" aria-describedby={changeSummary} aria-pressed={selected === null} onClick={() => onSelect(null)}>
+        <button type="button" className="graph-work-row columns" style={columnStyle}
+          aria-label="Local Changes" aria-describedby={localFiles === undefined ? undefined : changeSummary} aria-pressed={selected === null} onClick={() => onSelect(null)}>
           <span className="graph-entry-icon" style={{ width: graph.width }} aria-hidden="true"><span className="local-node" /></span>
           <span className="commit-summary">
             <span className="truncate">Local Changes</span>
-            <span id={changeSummary} className="graph-changes-summary" title="Net line changes, including untracked text files.">
+            {localFiles !== undefined && <span id={changeSummary} className="graph-changes-summary" title="Net line changes, including untracked text files.">
               <span>{localFiles} {localFiles === 1 ? 'file' : 'files'}</span>
               {lineStats && <>
                 <span className="lines-added" title="Lines added">+{lineStats.added}</span>
                 <span className="lines-removed" title="Lines removed">−{lineStats.removed}</span>
               </>}
-            </span>
+            </span>}
           </span><span /><span /><span />
-        </button>}
+        </button>
         {stashes?.map((entry) => <button type="button" key={`${entry.selector}:${entry.id}`} data-stash-selector={entry.selector}
           className="graph-work-row stash-row columns" style={columnStyle} aria-pressed={sameStash(selectedStash, entry)}
           onClick={() => onSelectStash(entry)} onContextMenu={(event) => onStashMenu(event, entry)}>
@@ -972,7 +1011,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   onRepositoryUpdate: (repo: Repository) => void;
   onSuccess: (path: string, text: string) => void;
 }) {
-  const [selected, setSelected] = useState<HistorySelection>(() => repo.commits.find(({ id }) => id === repo.head)?.id ?? repo.commits[0]?.id ?? '');
+  const [selected, setSelected] = useState<HistorySelection>(null);
   const pendingCommitSelection = useRef<string | null>(null);
   const [file, setFile] = useState<FileSelection>();
   const [stashes, setStashes] = useState<StashEntry[]>();
@@ -1279,7 +1318,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
         stashControls={{ busy: stashBusy || Boolean(syncing), run: runStash, remove: setStashToRemove, menu: openStashMenu }} />
       <PaneDivider pane="references" />
       <div className="center-pane">
-        <History repo={repo} stashes={stashes} selected={selected} localFiles={localFiles || mergeToAbort ? localFiles : undefined} lineStats={lineStats}
+        <History repo={repo} stashes={stashes} selected={selected} localFiles={changes ? localFiles : undefined} lineStats={lineStats}
           pullSources={pullSources} loadingSources={loadingSources} onLoadSources={() => void loadPullRequestSources(true)}
           covered={Boolean(file)} onSelect={selectCommit} onSelectStash={selectStash} onStashMenu={openStashMenu} />
         {file && <FileDiff key={`${diffKind}\0${file.path}`} path={repo.path} file={file} onClose={closeDiff}
@@ -1322,7 +1361,7 @@ function RepositoryOpenButtons({ opening, onOpen, secondary }: {
 }
 
 function App() {
-  const [openCommandHistories, setOpenCommandHistories] = useState(() => new Set<string | null>());
+  const [commandHistoryPreferences, setCommandHistoryPreferences] = useState(() => new Map<string | null, boolean>());
   const [session, setSession] = useState<TabSession>();
   const [opening, setOpening] = useState<'local' | 'wsl'>();
   const [error, setError] = useState('');
@@ -1333,7 +1372,8 @@ function App() {
   const tabList = useRef<HTMLDivElement>(null);
   const active = session?.tabs.find((tab) => tab.path === session.activePath);
   const commandRepository = active?.path ?? null;
-  const showCommands = openCommandHistories.has(commandRepository);
+  const savedCommandHistory = useMemo(() => commandRepository !== null && readSectionOpen(commandRepository, 'commands'), [commandRepository]);
+  const showCommands = commandHistoryPreferences.get(commandRepository) ?? savedCommandHistory;
   const repo = active && 'repo' in active ? active.repo : undefined;
   const sync = repo ? syncStatus[repo.path] : undefined;
   const syncNotice = sync?.branch === repo?.branch ? sync : undefined;
@@ -1351,12 +1391,9 @@ function App() {
   }, [active?.path]);
 
   function toggleCommandHistory() {
-    setOpenCommandHistories((current) => {
-      const next = new Set(current);
-      if (next.has(commandRepository)) next.delete(commandRepository);
-      else next.add(commandRepository);
-      return next;
-    });
+    const open = !showCommands;
+    setCommandHistoryPreferences((current) => new Map(current).set(commandRepository, open));
+    if (commandRepository !== null) saveSectionOpen(commandRepository, 'commands', open);
   }
 
   async function update(action: () => Promise<TabSession | null>) {

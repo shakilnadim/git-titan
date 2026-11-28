@@ -68,6 +68,8 @@ test('show action commands in each repository tab’s footer history', { timeout
 
     const localRow = page.getByRole('button', { name: 'Local Changes', exact: true });
     await localRow.getByText('+1', { exact: true }).waitFor();
+    assert.equal(await localRow.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.getByRole('complementary', { name: 'Local changes' }).isVisible(), true);
     writeFileSync(note, 'One\nTwo\n');
     await localRow.getByText('+2', { exact: true }).waitFor({ timeout: 10_000 });
     const background = history.getByRole('button', { name: / --numstat | status --porcelain| stash list | show -s / });
@@ -253,7 +255,7 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     await page.getByRole('button', { name: 'Open repository' }).click();
     const hostedSource = page.getByText('From topic/hosted', { exact: true });
     await hostedSource.waitFor();
-    await page.getByText('Source link', { exact: true }).waitFor();
+    assert.equal(await page.getByText('Source link', { exact: true }).count(), 0);
     assert.match(await hostedSource.getAttribute('title'), new RegExp(`Source commit ${incoming.slice(0, 7)}`));
     async function verifyDashedLink(commitId, entersCommitLane = false) {
       await page.waitForFunction(({ id, entersCommitLane }) => {
@@ -285,6 +287,7 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     const lowerEndpoint = await page.locator(`[data-commit-id="${current}"], [data-commit-id="${incoming}"]`).last().getAttribute('data-commit-id');
     await verifyDashedLink(current, lowerEndpoint === current);
     await verifyDashedLink(incoming, lowerEndpoint === incoming);
+    await page.locator(`[data-commit-id="${current}"]`).click();
     await page.getByRole('complementary', { name: 'Commit details' }).getByText('PR #42 from topic/hosted', { exact: true }).waitFor();
     const references = page.getByRole('complementary', { name: 'Repository references' });
     const branch = (name) => references.getByRole('button', { name, exact: true });
@@ -511,6 +514,9 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await page.getByRole('alert').filter({ hasText: 'not a git repository' }).waitFor();
     await openFolder(repo);
     const history = page.getByRole('region', { name: 'Commit history' });
+    const localRow = history.getByRole('button', { name: 'Local Changes', exact: true });
+    await localRow.getByText('0 files', { exact: true }).waitFor();
+    assert.equal(await localRow.getAttribute('aria-pressed'), 'true');
     const merge = history.getByRole('button', { name: /Merge feature/ });
     await merge.click();
     assert.equal(await history.locator('.commit-row').count(), 4);
@@ -585,6 +591,8 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await references.getByText('No matching remote branches.', { exact: true }).waitFor();
     await branchSearch.clear();
     await mainBranch.waitFor();
+    await remoteFeature.waitFor({ state: 'hidden' });
+    await references.locator('summary').filter({ hasText: 'Remote branches' }).click();
     await remoteFeature.waitFor();
     const remoteLimit = references.getByRole('separator', { name: 'Resize remote branches' });
     const remoteList = references.locator('details').filter({ hasText: 'Remote branches' }).locator('.resizable-list-content');
@@ -734,11 +742,10 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     assert.equal(git('branch', '--list', 'topic/archive'), '');
     assert.equal(git('rev-parse', 'refs/remotes/origin/topic/archive'), originalHead);
 
-    const localRow = history.getByRole('button', { name: 'Local Changes' });
     const local = page.getByRole('complementary', { name: 'Local changes' });
     const staged = local.getByRole('region', { name: 'Staged files', exact: true });
     const unstaged = local.getByRole('region', { name: 'Unstaged files', exact: true });
-    await localRow.waitFor({ state: 'hidden' });
+    await localRow.getByText('0 files', { exact: true }).waitFor();
     const plan = join(repo, 'plan.txt');
     const outsideEdit = join(repo, 'outside-edit.bin');
     writeFileSync(outsideEdit, Buffer.from([0, 10, 28]));
@@ -749,7 +756,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await localRow.getByText('−1', { exact: true }).waitFor();
     rmSync(outsideEdit);
     git('restore', '--', 'plan.txt');
-    await localRow.waitFor({ state: 'hidden', timeout: 10_000 });
+    await localRow.getByText('0 files', { exact: true }).waitFor({ timeout: 10_000 });
 
     writeFileSync(plan, 'First commit\nStaged line\n');
     git('add', 'plan.txt');
@@ -904,7 +911,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await commitButton.click();
     await history.getByRole('button', { name: /Initial commit from Git Titan/ }).waitFor();
     await staged.getByText('No staged changes.').waitFor();
-    await localRow.waitFor({ state: 'hidden' });
+    await localRow.getByText('0 files', { exact: true }).waitFor();
     assert.equal(execFileSync('git', ['-C', empty, 'log', '-1', '--format=%B'], { encoding: 'utf8' }).trim(), 'Initial commit from Git Titan');
     const tabs = page.getByRole('group', { name: 'Open repositories' });
     await tabs.getByRole('button', { name: 'sample repo', exact: true }).click();
@@ -970,15 +977,28 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await tabs.getByRole('button', { name: 'empty repo', exact: true }).click();
     await tabs.getByRole('button', { name: 'empty repo', exact: true, pressed: true }).waitFor();
     assert.equal((await references.boundingBox()).width, paneSizes.references);
+    await references.locator('summary').filter({ hasText: 'Local branches' }).click();
+    await references.locator('summary').filter({ hasText: 'Stashes' }).click();
+    await references.getByRole('separator', { name: 'Resize stashes' }).waitFor({ state: 'hidden' });
+    const stashButton = page.getByRole('button', { name: 'Stash', exact: true });
+    await stashButton.click();
+    await page.getByRole('textbox', { name: 'Stash message (optional)' }).waitFor();
+    await references.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await references.getByRole('separator', { name: 'Resize stashes' }).waitFor({ state: 'hidden' });
     await openFolder(nested);
     await tabs.getByRole('button', { name: 'sample repo', exact: true, pressed: true }).waitFor();
     assert.equal((await form.boundingBox()).height, paneSizes.commit);
     assert.equal(await tabs.getByRole('button', { name: 'sample repo', exact: true }).count(), 1);
+    await references.locator('summary').filter({ hasText: 'Remote branches' }).click();
+    await references.locator('summary').filter({ hasText: 'Tags' }).click();
+    await references.getByRole('separator', { name: 'Resize tags' }).waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Command history', exact: true }).click();
     assert.deepEqual(errors, []);
   } finally {
     await app.close();
   }
 
+  for (let index = 0; index < 12; index++) git('branch', `ahead-in-list/${index}`);
   const restored = await launch();
   try {
     const page = await restored.firstWindow();
@@ -987,7 +1007,25 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     assert.deepEqual(await tabs.locator('.tab-label').allTextContents(), ['sample repo', 'empty repo']);
     await page.getByRole('region', { name: 'Commit history' }).getByRole('button', { name: /Commit staged plan/ }).waitFor();
     assert.equal((await page.getByRole('complementary', { name: 'Repository references' }).boundingBox()).width, paneSizes.references);
-    assert.equal((await page.getByRole('complementary', { name: 'Commit details' }).boundingBox()).width, paneSizes.details);
+    assert.equal(await page.getByRole('button', { name: 'Local Changes', exact: true }).getAttribute('aria-pressed'), 'true');
+    assert.equal((await page.getByRole('complementary', { name: 'Local changes' }).boundingBox()).width, paneSizes.details);
+    const checkedOut = page.getByRole('complementary', { name: 'Repository references' }).locator('button[aria-current="true"]');
+    assert.equal(await checkedOut.evaluate((button) => {
+      const list = button.closest('.resizable-list-content');
+      const bounds = list.getBoundingClientRect();
+      const row = button.getBoundingClientRect();
+      return list.scrollTop > 0 && row.top >= bounds.top && row.bottom <= bounds.bottom;
+    }), true);
+    const references = page.getByRole('complementary', { name: 'Repository references' });
+    const commandHistory = page.getByRole('button', { name: 'Command history', exact: true });
+    assert.equal(await commandHistory.getAttribute('aria-expanded'), 'true');
+    assert.equal(await references.getByRole('separator', { name: 'Resize stashes' }).isVisible(), true);
+    for (const name of ['Remote branches', 'Tags']) {
+      const summary = references.locator('summary').filter({ hasText: name });
+      assert.equal(await summary.evaluate((element) => element.parentElement.open), false);
+      await summary.click();
+    }
+    await commandHistory.click();
     for (const [name, height] of [['local branches', '170'], ['remote branches', '68'], ['stashes', '210'], ['tags', '190']]) {
       assert.equal(await page.getByRole('separator', { name: `Resize ${name}` }).getAttribute('aria-valuenow'), height);
     }
@@ -998,6 +1036,12 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     assert.equal(await page.getByRole('separator', { name: 'Resize unstaged files' }).getAttribute('aria-valuenow'), '58');
     await tabs.getByRole('button', { name: 'Close sample repo' }).click();
     await tabs.getByRole('button', { name: 'empty repo', exact: true, pressed: true }).waitFor();
+    assert.equal(await commandHistory.getAttribute('aria-expanded'), 'false');
+    for (const name of ['Local branches', 'Stashes', 'Remote branches', 'Tags']) {
+      const summary = references.locator('summary').filter({ hasText: name });
+      const open = name === 'Remote branches' || name === 'Tags';
+      assert.equal(await summary.evaluate((element) => element.parentElement.open), open, name);
+    }
   } finally {
     await restored.close();
   }
@@ -1223,11 +1267,13 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
     await notify('Changes stashed.').waitFor();
     await local.getByText('No staged changes.').waitFor();
     await local.getByText('No unstaged changes.').waitFor();
-    await localRow.waitFor({ state: 'hidden' });
+    await localRow.getByText('0 files', { exact: true }).waitFor();
     assert.equal(git('status', '--porcelain=v2', '-z'), '');
     assert.equal(readFileSync(tracked, 'utf8'), context + 'Original\n');
     const sidebarStash = stashSection.getByRole('button', { name: /On main: Save everything/ });
     const graphStash = history.getByRole('button', { name: /On main: Save everything/ });
+    await sidebarStash.waitFor({ state: 'hidden' });
+    await stashSection.locator('summary').click();
     await sidebarStash.click();
     assert.equal(await graphStash.getAttribute('aria-pressed'), 'true');
     assert.equal(await sidebarStash.getAttribute('aria-pressed'), 'true');
@@ -1292,6 +1338,7 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
     assert.equal(git('status', '--porcelain=v2', '-z'), originalStatus);
     assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
     await local.getByRole('button', { name: 'Unstage tracked.txt' }).waitFor();
+    await stashSection.locator('summary').click();
     await page.getByRole('button', { name: 'Pop stash@{0}' }).click();
     const dialog = page.getByRole('alertdialog', { name: 'Git error' });
     await dialog.waitFor();
