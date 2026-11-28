@@ -126,9 +126,20 @@ code, pre { font-family: var(--mono); }
   min-height: 0;
 }
 .center-pane, .details-pane { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
-.pane-divider { background: var(--line); cursor: col-resize; touch-action: none; }
-.pane-divider:hover, .pane-divider:focus-visible, .pane-divider[data-dragging] { background: var(--accent); outline: none; }
-.pane-divider[aria-orientation='horizontal'] { height: var(--divider-size); flex: none; cursor: row-resize; }
+.pane-divider {
+  --divider-color: var(--line);
+  background: linear-gradient(var(--divider-color), var(--divider-color)) center / 1px 100% no-repeat;
+  cursor: col-resize;
+  touch-action: none;
+}
+.pane-divider:is(:hover, :focus-visible, [data-dragging]) { --divider-color: var(--accent); outline: none; }
+.pane-divider[aria-orientation='horizontal'] {
+  height: var(--divider-size);
+  flex: none;
+  background-position: center bottom;
+  background-size: 100% 1px;
+  cursor: row-resize;
+}
 .shell:has(.pane-divider[data-dragging]) { user-select: none; }
 .shell:has(.pane-divider[data-dragging]) * { cursor: col-resize; }
 .shell:has(.pane-divider[aria-orientation='horizontal'][data-dragging]) * { cursor: row-resize; }
@@ -141,21 +152,22 @@ code, pre { font-family: var(--mono); }
 .history[inert] { visibility: hidden; }
 .pane-heading { height: 43px; flex: none; display: flex; justify-content: space-between; align-items: center; padding: 0 15px; border-bottom: 1px solid var(--line); background: var(--panel); font-weight: 650; }
 .pane-heading code { color: var(--muted); font-size: 11px; font-weight: 400; }
-.sidebar details { padding: 7px 8px; border-bottom: 1px solid var(--line); }
+.sidebar details { padding-top: 7px; }
+.sidebar details:not([open]) { padding-bottom: 7px; border-bottom: 1px solid var(--line); }
 .sidebar > :is(.branch-search, .branch-form, details:not([open])), .sidebar .stash-form { flex: none; }
 .sidebar details[open] { display: flex; flex-direction: column; min-height: calc(67px + var(--divider-size)); }
 .sidebar details[open]:has(.resizable-list-content:empty),
 .sidebar:has(> .branch-form) details[open] { min-height: calc(43px + var(--divider-size)); }
-.sidebar details[open]::details-content { display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+.sidebar details[open]::details-content { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: auto; }
 .sidebar details[open]:has(.stash-form) { min-height: clamp(calc(67px + var(--divider-size)), 24%, 168px); }
-.sidebar summary { cursor: pointer; padding: 6px; color: var(--muted); }
+.sidebar summary { cursor: pointer; margin-inline: 8px; padding: 6px; color: var(--muted); }
 .sidebar details[open] > summary { flex: none; line-height: 16px; }
 .sidebar summary span { float: right; font-size: 11px; }
 .branch-search { position: sticky; top: 0; z-index: 1; padding: 7px 13px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .branch-form { display: grid; gap: 8px; padding: 10px 13px; border-bottom: 1px solid var(--line); }
 .branch-form label { display: grid; gap: 5px; }
 .branch-form > div { display: flex; justify-content: flex-end; gap: 6px; }
-.stash-form { padding-inline: 6px; }
+.stash-form { padding-inline: 14px; }
 .stash-form .stash-option { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .stash-option input { margin: 0; accent-color: var(--accent); }
 .stash-list { margin: 0; padding: 0; list-style: none; }
@@ -246,8 +258,14 @@ div.columns > :first-child { padding-left: 12px; }
 .commit-form { display: grid; gap: 8px; padding: 12px; margin-top: auto; border-top: 1px solid var(--line); background: var(--panel); }
 .local-inspector > .files { flex: 1; min-height: min(132px, 45%); }
 .local-inspector > .files:has(> section:nth-child(3)) { min-height: min(194px, 55%); }
+.local-inspector section:has(> .resizable-list) + section > .files-heading,
+.divider-commit + .commit-form { border-top: 0; }
 .resizable-list { display: flex; flex-direction: column; min-height: 0; }
 .resizable-list-content { min-height: 0; max-height: var(--drag-list-height, var(--list-height)); overflow: auto; }
+.sidebar .resizable-list, .local-inspector .resizable-list { flex: 1; }
+.sidebar .resizable-list-content { padding-inline: 8px; }
+.resizable-list > .pane-divider { margin-top: auto; }
+.resizable-list-content > .local-file-row:last-child { border-bottom: 0; }
 .local-inspector > .commit-form {
   height: var(--drag-commit, var(--commit-height, auto));
   min-height: min(140px, 40%);
