@@ -557,31 +557,81 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
   </section>;
 }
 
-function Patch({ path, file }: { path: string; file: FileSelection }) {
+function FileDiff({ path, file, conflict, onClose }: {
+  path: string;
+  file: FileSelection;
+  conflict?: ReactNode;
+  onClose: () => void;
+}) {
+  const [wholeFile, setWholeFile] = useState(false);
+  const group = 'stashId' in file ? file.stashGroup : 'group' in file ? file.group : undefined;
+  const closeLabel = conflict ? 'Close conflict resolver' : 'Close diff';
+  return <section className="diff" aria-label={conflict ? 'Conflict resolver' : 'Diff viewer'}>
+    <div className="pane-heading diff-heading">
+      <span className="truncate" title={file.path}>{file.path}{group && <small className={conflict ? 'conflict-label' : 'diff-group'}>{conflict ? 'Conflict' : group}</small>}</span>
+      {!conflict && <button type="button" className="refresh-changes diff-toggle" onClick={() => setWholeFile(!wholeFile)}>
+        {wholeFile ? 'Show changes only' : 'Show whole file'}
+      </button>}
+      <button type="button" className="close-icon close-diff" aria-label={closeLabel} title={closeLabel} autoFocus onClick={onClose} />
+    </div>
+    {conflict ?? <Patch key={String(wholeFile)} path={path} file={file} wholeFile={wholeFile} />}
+  </section>;
+}
+
+function Patch({ path, file, wholeFile }: { path: string; file: FileSelection; wholeFile: boolean }) {
   const [patch, setPatch] = useState<string>();
   const [error, setError] = useState('');
+  const [lineLimit, setLineLimit] = useState(5_000);
   useEffect(() => {
     let active = true;
     setPatch(undefined);
     setError('');
-    const result = 'stashId' in file ? window.titan.stashDiff(path, file.stashId, file.stashGroup, file.index)
-      : 'group' in file ? window.titan.localDiff(path, file.group, file.path) : window.titan.diff(path, file.commitId, file.index);
+    const result = 'stashId' in file ? window.titan.stashDiff(path, file.stashId, file.stashGroup, file.index, wholeFile)
+      : 'group' in file ? window.titan.localDiff(path, file.group, file.path, wholeFile) : window.titan.diff(path, file.commitId, file.index, wholeFile);
     result.then((value) => { if (active) setPatch(value); }, (reason) => { if (active) setError(message(reason)); });
     return () => { active = false; };
-  }, [path, file]);
+  }, [path, file, wholeFile]);
 
   if (error) return <p className="panel-note error" role="alert">{error}</p>;
   if (!patch) return <p className="panel-note">{patch === undefined ? 'Loading diff…' : 'No patch to display.'}</p>;
-  // ponytail: bound the initial diff DOM. Add virtualization when browsing larger patches is needed.
-  const characterLimit = 500_000;
-  const lineLimit = 5_000;
+  // ponytail: render large whole-file diffs in batches so opening one stays responsive.
+  const characterLimit = wholeFile ? patch.length : 500_000;
   const lines = patch.slice(0, characterLimit).replace(/\n$/, '').split('\n', lineLimit + 1);
-  const truncated = patch.length > characterLimit || lines.length > lineLimit;
-  return <pre aria-label="File diff" className="patch"><code>{lines.slice(0, lineLimit).map((line, lineIndex) => {
-    const tone = line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++ ') ? 'addition'
-      : line.startsWith('-') && !line.startsWith('--- ') ? 'deletion' : '';
-    return <span key={lineIndex} className={tone}>{line}{'\n'}</span>;
-  })}{truncated && <span>Diff preview truncated.</span>}</code></pre>;
+  const moreLines = lines.length > lineLimit;
+  let oldLine = 0;
+  let newLine = 0;
+  let oldEnd = 0;
+  let newEnd = 0;
+  return <pre aria-label={wholeFile ? 'Whole-file diff' : 'File diff'} className="patch"><code>{lines.slice(0, lineLimit).map((line, lineIndex) => {
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+    let before: number | undefined;
+    let after: number | undefined;
+    let tone = '';
+    if (hunk) {
+      oldLine = Number(hunk[1]);
+      newLine = Number(hunk[3]);
+      oldEnd = oldLine + Number(hunk[2] ?? 1);
+      newEnd = newLine + Number(hunk[4] ?? 1);
+      tone = 'hunk';
+    } else if (line[0] === '-' && oldLine < oldEnd) {
+      before = oldLine++;
+      tone = 'deletion';
+    } else if (line[0] === '+' && newLine < newEnd) {
+      after = newLine++;
+      tone = 'addition';
+    } else if ((line[0] === ' ' || !line) && oldLine < oldEnd && newLine < newEnd) {
+      before = oldLine++;
+      after = newLine++;
+    }
+    return <span key={lineIndex} className={`patch-row ${tone}`}>
+      <span className="patch-number" title={before !== undefined ? `Old line ${before}` : undefined}>{before}</span>
+      <span className="patch-number" title={after !== undefined ? `New line ${after}` : undefined}>{after}</span>
+      <span className="patch-text">{line}</span>
+    </span>;
+  })}</code>
+    {wholeFile && moreLines && <button type="button" className="refresh-changes patch-note" onClick={() => setLineLimit(lineLimit + 5_000)}>Show more lines</button>}
+    {!wholeFile && (moreLines || patch.length > characterLimit) && <span className="patch-note">Diff preview truncated.</span>}
+  </pre>;
 }
 
 function FileButton({ file, selected, disabled, onClick }: {
@@ -951,7 +1001,6 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   const commit = repo.commits.find(({ id }) => id === selected);
   const stash = selected && typeof selected === 'object' ? selected : undefined;
   const destination = repo.upstream ? `${repo.upstream.remote}/${repo.upstream.ref.slice('refs/heads/'.length)}` : undefined;
-  const fileGroup = file && ('stashId' in file ? file.stashGroup : 'group' in file ? file.group : undefined);
   const diffKind = file && ('stashId' in file ? `${file.stashId}:${file.stashGroup}` : 'group' in file ? file.group : file.commitId);
   const conflicts = changes?.unstaged.filter(({ status }) => status === 'U') ?? [];
   const mergeToAbort = changes?.mergeHead ? { expected: changes.mergeHead, squash: false }
@@ -1193,15 +1242,8 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
         <History repo={repo} stashes={stashes} selected={selected} localFiles={localFiles || mergeToAbort ? localFiles : undefined} lineStats={lineStats}
           pullSources={pullSources} loadingSources={loadingSources} onLoadSources={() => void loadPullRequestSources(true)}
           covered={Boolean(file)} onSelect={selectCommit} onSelectStash={selectStash} onStashMenu={openStashMenu} />
-        {file && <section className="diff" aria-label={isConflict ? 'Conflict resolver' : 'Diff viewer'}>
-          <div className="pane-heading diff-heading">
-            <span className="truncate" title={file.path}>{file.path}{fileGroup && <small className={isConflict ? 'conflict-label' : 'diff-group'}>{isConflict ? 'Conflict' : fileGroup}</small>}</span>
-            <button type="button" className="close-icon close-diff" aria-label={isConflict ? 'Close conflict resolver' : 'Close diff'}
-              title={isConflict ? 'Close conflict resolver' : 'Close diff'} autoFocus onClick={closeDiff} />
-          </div>
-          {isConflict ? <ConflictResolver key={file.path} repo={repo.path} file={file.path} onResolved={() => conflictResolved(file)} onError={setSidebarError} />
-            : <Patch key={`${diffKind}\0${file.path}`} path={repo.path} file={file} />}
-        </section>}
+        {file && <FileDiff key={`${diffKind}\0${file.path}`} path={repo.path} file={file} onClose={closeDiff}
+          conflict={isConflict ? <ConflictResolver repo={repo.path} file={file.path} onResolved={() => conflictResolved(file)} onError={setSidebarError} /> : undefined} />}
       </div>
       <PaneDivider pane="details" />
       <div className="details-pane">

@@ -195,15 +195,32 @@ async function diffFiles(path: string, revisions: string[]) {
   return files;
 }
 
-export function getDiff(path: string, commit: Commit, file: ChangedFile) {
-  return filePatch(path, comparison(commit), file);
+export function getDiff(path: string, commit: Commit, file: ChangedFile, wholeFile?: boolean) {
+  return filePatch(path, comparison(commit), file, wholeFile);
 }
 
-function filePatch(path: string, revisions: string[], file: ChangedFile) {
-  return git(path, [
-    'diff-tree', '-r', '--no-commit-id', '-p', '-M', '--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short',
+function patchOptions(wholeFile?: boolean) {
+  return ['--no-color', '--no-ext-diff', '--no-textconv', ...(wholeFile === true ? ['--unified=2147483647'] : [])];
+}
+
+async function addUnchangedContent(path: string, patch: string, blob: string) {
+  // Git emits no hunks for a pure rename or mode change, even with full context.
+  if (!/^(?:similarity index 100%|old mode )/m.test(patch) || /^@@ |^Binary files /m.test(patch)) return patch;
+  const type = await git(path, ['cat-file', '-t', blob]).catch(() => undefined);
+  if (type?.trim() !== 'blob') return patch;
+  const text = await git(path, ['cat-file', 'blob', blob]);
+  if (!text || /[\0\uFFFD]/.test(text)) return patch;
+  const lines = text.replace(/\n$/, '').split('\n');
+  return patch + `@@ -1,${lines.length} +1,${lines.length} @@\n ${lines.join('\n ')}\n`
+    + (text.endsWith('\n') ? '' : '\\ No newline at end of file\n');
+}
+
+async function filePatch(path: string, revisions: string[], file: ChangedFile, wholeFile?: boolean) {
+  const patch = await git(path, [
+    'diff-tree', '-r', '--no-commit-id', '-p', '-M', ...patchOptions(wholeFile), '--submodule=short',
     ...revisions, '--', ...(file.previousPath ? [file.previousPath] : []), file.path,
   ]);
+  return wholeFile === true ? addUnchangedContent(path, patch, `${revisions.at(-1)}:${file.path}`) : patch;
 }
 
 async function currentMergeHead(path: string) {
@@ -259,14 +276,16 @@ export async function getLocalChanges(path: string): Promise<LocalChanges> {
   return changes;
 }
 
-export async function getLocalDiff(path: string, group: ChangeGroup, filePath: string) {
+export async function getLocalDiff(path: string, group: ChangeGroup, filePath: string, wholeFile?: boolean) {
   const file = await findLocalFile(path, group, filePath);
-  const options = ['diff', '--no-color', '--no-ext-diff', '--no-textconv'];
+  const options = ['diff', ...patchOptions(wholeFile)];
   if (file.status === '?') return git(path, [...options, '--no-index', '--', '/dev/null', `./${file.path}`], { onExitOne: 'diff' });
-  return git(path, [
+  const patch = await git(path, [
     ...options, '--submodule=short', '--ignore-submodules=none', '-M', ...(group === 'staged' ? ['--cached'] : []),
     '--', ...(file.previousPath ? [file.previousPath] : []), file.path,
   ]);
+  const indexPath = group === 'unstaged' ? file.previousPath ?? file.path : file.path;
+  return wholeFile === true ? addUnchangedContent(path, patch, `:0:${indexPath}`) : patch;
 }
 
 function addNumstat(output: string, totals: LocalLineStats, conflicts: ReadonlySet<string>) {
@@ -662,11 +681,11 @@ export async function getStashDetails(path: string, id: string): Promise<StashDe
   return { staged, unstaged, untracked };
 }
 
-export async function getStashDiff(path: string, id: string, group: StashGroup, index: number) {
+export async function getStashDiff(path: string, id: string, group: StashGroup, index: number, wholeFile?: boolean) {
   const revisions = (await stashRevisions(path, id))[group];
   const file = revisions && Number.isInteger(index) ? (await diffFiles(path, revisions))[index] : undefined;
   if (!revisions || !file) throw new Error('The file is outside the selected stash.');
-  return filePatch(path, revisions, file);
+  return filePatch(path, revisions, file, wholeFile);
 }
 
 export async function updateStashes(path: string, action: StashAction): Promise<StashUpdate> {

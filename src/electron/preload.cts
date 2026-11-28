@@ -8,12 +8,12 @@ const titan: Titan = {
   activate: (path) => ipcRenderer.invoke('repo:activate', path),
   close: (path) => ipcRenderer.invoke('repo:close', path),
   details: (path, id) => ipcRenderer.invoke('repo:details', path, id),
-  diff: (path, id, fileIndex) => ipcRenderer.invoke('repo:diff', path, id, fileIndex),
+  diff: (path, id, fileIndex, wholeFile) => ipcRenderer.invoke('repo:diff', path, id, fileIndex, wholeFile),
   changes: (path) => ipcRenderer.invoke('repo:changes', path),
   localLineStats: (path) => ipcRenderer.invoke('repo:local-line-stats', path),
   conflict: (path, file) => ipcRenderer.invoke('repo:conflict', path, file),
   resolveConflict: (path, file, version, resolution) => ipcRenderer.invoke('repo:resolve-conflict', path, file, version, resolution),
-  localDiff: (path, group, file) => ipcRenderer.invoke('repo:local-diff', path, group, file),
+  localDiff: (path, group, file, wholeFile) => ipcRenderer.invoke('repo:local-diff', path, group, file, wholeFile),
   setStaged: (path, group, file) => ipcRenderer.invoke('repo:set-staged', path, group, file),
   stageAll: (path) => ipcRenderer.invoke('repo:stage-all', path),
   unstageAll: (path) => ipcRenderer.invoke('repo:unstage-all', path),
@@ -48,7 +48,7 @@ const titan: Titan = {
   },
   stash: (path, action) => ipcRenderer.invoke('repo:stash', path, action),
   stashDetails: (path, id) => ipcRenderer.invoke('repo:stash-details', path, id),
-  stashDiff: (path, id, group, index) => ipcRenderer.invoke('repo:stash-diff', path, id, group, index),
+  stashDiff: (path, id, group, index, wholeFile) => ipcRenderer.invoke('repo:stash-diff', path, id, group, index, wholeFile),
 };
 
 contextBridge.exposeInMainWorld('titan', titan);

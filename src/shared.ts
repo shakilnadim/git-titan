@@ -63,12 +63,12 @@ export type Titan = {
   activate: (path: string) => Promise<TabSession>;
   close: (path: string) => Promise<TabSession>;
   details: (repository: string, id: string) => Promise<CommitDetails>;
-  diff: (repository: string, id: string, fileIndex: number) => Promise<string>;
+  diff: (repository: string, id: string, fileIndex: number, wholeFile?: boolean) => Promise<string>;
   changes: (repository: string) => Promise<LocalChanges>;
   localLineStats: (repository: string) => Promise<LocalLineStats>;
   conflict: (repository: string, path: string) => Promise<ConflictDetails>;
   resolveConflict: (repository: string, path: string, version: string, resolution: ConflictResolution) => Promise<void>;
-  localDiff: (repository: string, group: ChangeGroup, path: string) => Promise<string>;
+  localDiff: (repository: string, group: ChangeGroup, path: string, wholeFile?: boolean) => Promise<string>;
   setStaged: (repository: string, group: ChangeGroup, path: string) => Promise<void>;
   stageAll: (repository: string) => Promise<void>;
   unstageAll: (repository: string) => Promise<void>;
@@ -91,7 +91,7 @@ export type Titan = {
   onRemoveStash: (listener: (repository: string, selector: string, id: string) => void) => () => void;
   stash: (repository: string, action: StashAction) => Promise<StashUpdate>;
   stashDetails: (repository: string, id: string) => Promise<StashDetails>;
-  stashDiff: (repository: string, id: string, group: StashGroup, index: number) => Promise<string>;
+  stashDiff: (repository: string, id: string, group: StashGroup, index: number, wholeFile?: boolean) => Promise<string>;
 };
 
 declare global {

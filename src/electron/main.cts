@@ -174,13 +174,13 @@ app.whenReady().then(() => {
     return result;
   });
 
-  ipcMain.handle('repo:diff', async (event, path: string, id: string, index: number) => {
+  ipcMain.handle('repo:diff', async (event, path: string, id: string, index: number, wholeFile?: boolean) => {
     const commit = requireCommit(event, path, id);
     const cached = cachedDetails?.path === path && cachedDetails?.id === id ? cachedDetails.result : getDetails(path, commit);
     const { files } = await cached;
     const file = Number.isInteger(index) ? files[index] : undefined;
     if (!file) throw new Error('The file is outside the selected commit.');
-    return getDiff(path, commit, file);
+    return getDiff(path, commit, file, wholeFile);
   });
 
   ipcMain.handle('repo:changes', (event, path: string) => {
@@ -200,10 +200,10 @@ app.whenReady().then(() => {
   ipcMain.handle('repo:resolve-conflict', (event, path: string, file: string, version: string, resolution: ConflictResolution) =>
     mutate(event, path, () => resolveConflict(path, file, version, resolution)));
 
-  ipcMain.handle('repo:local-diff', (event, path: string, group: ChangeGroup, filePath: string) => {
+  ipcMain.handle('repo:local-diff', (event, path: string, group: ChangeGroup, filePath: string, wholeFile?: boolean) => {
     requireRepository(event, path);
     if (group !== 'staged' && group !== 'unstaged') throw new Error('Invalid local change group.');
-    return getLocalDiff(path, group, filePath);
+    return getLocalDiff(path, group, filePath, wholeFile);
   });
 
   ipcMain.handle('repo:set-staged', (event, path: string, group: ChangeGroup, filePath: string) => mutate(event, path, () => {
@@ -329,10 +329,10 @@ app.whenReady().then(() => {
     return getStashDetails(path, id);
   });
 
-  ipcMain.handle('repo:stash-diff', (event, path: string, id: string, group: StashGroup, index: number) => {
+  ipcMain.handle('repo:stash-diff', (event, path: string, id: string, group: StashGroup, index: number, wholeFile?: boolean) => {
     requireRepository(event, path);
     if (group !== 'staged' && group !== 'unstaged' && group !== 'untracked') throw new Error('Invalid stash change group.');
-    return getStashDiff(path, id, group, index);
+    return getStashDiff(path, id, group, index, wholeFile);
   });
 
   ipcMain.handle('repo:stash', (event, path: string, action: StashAction) => mutate(event, path, () => {

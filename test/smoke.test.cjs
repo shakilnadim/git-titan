@@ -443,6 +443,9 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await history.getByRole('button', { name: /Rename roadmap/ }).click();
     await inspector.getByRole('button', { name: /roadmap.txt → plan.txt/ }).click();
     await diff.getByText('rename to plan.txt', { exact: true }).waitFor();
+    await diff.getByRole('button', { name: 'Show whole file' }).click();
+    await diff.getByText('First commit', { exact: true }).waitFor();
+    assert.deepEqual(await diff.locator('.patch-row').filter({ hasText: 'First commit' }).locator('.patch-number').allTextContents(), ['1', '1']);
     await close.click();
 
     await history.getByRole('button', { name: /Start roadmap/ }).click();
@@ -660,6 +663,9 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     assert.equal(await unstagedList.evaluate((list) => list.clientHeight), 58);
     assert.ok(await unstagedList.evaluate((list) => list.scrollHeight > list.clientHeight));
     await staged.locator('button.file').filter({ hasText: 'plan.txt' }).click();
+    await diff.getByText('+Staged line', { exact: true }).waitFor();
+    assert.equal(await diff.getByText('+Unstaged line', { exact: true }).count(), 0);
+    await diff.getByRole('button', { name: 'Show whole file' }).click();
     await diff.getByText('+Staged line', { exact: true }).waitFor();
     assert.equal(await diff.getByText('+Unstaged line', { exact: true }).count(), 0);
     await unstaged.locator('button.file').filter({ hasText: 'plan.txt' }).click();
@@ -1037,12 +1043,13 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
   git('config', 'user.email', 'titan@example.test');
   git('config', 'commit.gpgsign', 'false');
   const tracked = join(repo, 'tracked.txt');
-  writeFileSync(tracked, 'Original\n');
+  const context = Array.from({ length: 5_000 }, (_, index) => `Unchanged line ${index + 1}\n`).join('');
+  writeFileSync(tracked, context + 'Original\n');
   git('add', '--', 'tracked.txt');
   git('commit', '-m', 'Stash test base');
-  writeFileSync(tracked, 'Original\nStaged edit\n');
+  writeFileSync(tracked, context + 'Staged edit\n');
   git('add', '--', 'tracked.txt');
-  writeFileSync(tracked, 'Original\nStaged edit\nUnstaged edit\n');
+  writeFileSync(tracked, context + 'Staged edit\nUnstaged edit\n');
   writeFileSync(join(repo, 'untracked.txt'), 'Untracked edit\n');
   const originalStatus = git('status', '--porcelain=v2', '-z');
 
@@ -1085,7 +1092,7 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
     await local.getByText('No unstaged changes.').waitFor();
     await localRow.waitFor({ state: 'hidden' });
     assert.equal(git('status', '--porcelain=v2', '-z'), '');
-    assert.equal(readFileSync(tracked, 'utf8'), 'Original\n');
+    assert.equal(readFileSync(tracked, 'utf8'), context + 'Original\n');
     const sidebarStash = stashSection.getByRole('button', { name: /On main: Save everything/ });
     const graphStash = history.getByRole('button', { name: /On main: Save everything/ });
     await sidebarStash.click();
@@ -1099,6 +1106,20 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
     await stashDetails.getByRole('region', { name: 'Staged files', exact: true }).getByRole('button', { name: /tracked.txt/ }).click();
     await diff.getByText('+Staged edit', { exact: true }).waitFor();
     assert.equal(await diff.getByText('+Unstaged edit', { exact: true }).count(), 0);
+    const numbers = (line) => diff.locator('.patch-row').filter({ has: page.getByText(line, { exact: true }) })
+      .locator('.patch-number').allTextContents();
+    assert.deepEqual(await numbers('-Original'), ['5001', '']);
+    assert.deepEqual(await numbers('+Staged edit'), ['', '5001']);
+    assert.equal(await diff.getByText('Unchanged line 1', { exact: true }).count(), 0);
+    await diff.getByRole('button', { name: 'Show whole file' }).click();
+    await diff.getByText('Unchanged line 1', { exact: true }).waitFor();
+    assert.deepEqual(await numbers('Unchanged line 1'), ['1', '1']);
+    await diff.getByRole('button', { name: 'Show more lines' }).click();
+    await diff.getByText('Unchanged line 5000', { exact: true }).waitFor();
+    assert.deepEqual(await numbers('+Staged edit'), ['', '5001']);
+    await diff.getByRole('button', { name: 'Show changes only' }).click();
+    await diff.getByText('+Staged edit', { exact: true }).waitFor();
+    assert.equal(await diff.getByText('Unchanged line 1', { exact: true }).count(), 0);
     await closeDiff.click();
     await stashDetails.getByRole('region', { name: 'Unstaged files', exact: true }).getByRole('button', { name: /tracked.txt/ }).click();
     await diff.getByText('+Unstaged edit', { exact: true }).waitFor();
