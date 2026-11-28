@@ -17,6 +17,158 @@ async function dragDivider(divider, x, y) {
   await mouse.up();
 }
 
+test('search the active repository by SHA, message and file history', { timeout: 30_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-search-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'search fixture');
+  const other = join(fixture, 'other fixture');
+  mkdirSync(repo);
+  mkdirSync(other);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-qb', 'main');
+  execFileSync('git', ['-C', other, 'init', '-qb', 'main']);
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.autocrlf', 'false');
+  writeFileSync(join(repo, 'first name.txt'), 'An old line\n');
+  writeFileSync(join(repo, 'unrelated.txt'), 'An unrelated line\n');
+  git('add', '.');
+  git('commit', '-qm', 'Add the archive', '-m', 'Searchable text in the commit body');
+  const oldSha = git('rev-parse', 'HEAD');
+  git('mv', 'first name.txt', 'current name.txt');
+  git('commit', '-qm', 'Rename the archive');
+  const renameSha = git('rev-parse', 'HEAD');
+  const newer = Array.from({ length: 301 }, (_, index) => {
+    const subject = `Newer commit ${index}`;
+    const from = index === 0 ? `from ${renameSha}\n` : '';
+    return `commit refs/heads/main\ncommitter Titan Test <titan@example.test> ${1_800_000_000 + index} +0000\ndata ${subject.length}\n${subject}\n${from}\n`;
+  }).join('');
+  execFileSync('git', ['-C', repo, 'fast-import', '--quiet'], { input: newer });
+  git('switch', '-qc', 'file-update');
+  writeFileSync(join(repo, 'current name.txt'), 'An old line\nA merged line\n');
+  git('commit', '-qam', 'Update the archive');
+  git('switch', '-q', 'main');
+  git('merge', '-q', '--no-ff', '-m', 'Merge file update', 'file-update');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, folders) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folders.shift()] });
+    }, [repo, other]);
+    const search = page.getByRole('dialog', { name: 'Search repository' });
+    await page.getByRole('button', { name: 'Open repository', exact: true }).waitFor();
+    await page.keyboard.press('Control+k');
+    await search.getByText('Open a repository to search its commits and file history.').waitFor();
+    await page.keyboard.press('Escape');
+    await search.waitFor({ state: 'hidden' });
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    await page.getByRole('button', { name: /Newer commit 300/ }).waitFor();
+    assert.equal(await page.getByRole('button', { name: /Add the archive/ }).count(), 0);
+
+    await page.keyboard.press('Control+k');
+    const sha = search.getByRole('searchbox', { name: 'Full or abbreviated SHA' });
+    await sha.fill(oldSha.slice(0, 10).toUpperCase());
+    await sha.press('Enter');
+    await search.getByRole('button', { name: /Add the archive/ }).waitFor();
+    await sha.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    const inspector = page.getByRole('complementary', { name: 'Commit details' });
+    await inspector.getByRole('heading', { name: 'Add the archive' }).waitFor();
+    const oldFile = inspector.getByRole('button', { name: /first name\.txt/ });
+    await oldFile.click();
+    const diff = page.getByRole('region', { name: 'Diff viewer' });
+    await diff.getByText('+An old line', { exact: true }).waitFor();
+
+    async function chooseFileHistory(file) {
+      await app.evaluate(({ Menu }) => {
+        const popup = Menu.prototype.popup;
+        Menu.prototype.popup = function () {
+          Menu.prototype.popup = popup;
+          const item = this.getMenuItemById('file-history');
+          globalThis.fileHistoryMenuLabel = item?.label;
+          item?.click();
+        };
+      });
+      await file.click({ button: 'right' });
+    }
+
+    const fileHistory = page.getByRole('complementary', { name: 'File history' });
+    const historyDiff = page.getByRole('region', { name: 'File history diff' });
+    await chooseFileHistory(oldFile);
+    await fileHistory.getByRole('button', { name: /Add the archive/, pressed: true }).waitFor();
+    await historyDiff.getByText('+An old line', { exact: true }).waitFor();
+    assert.equal(await app.evaluate(() => globalThis.fileHistoryMenuLabel), 'File history');
+    assert.equal(await fileHistory.getByRole('button', { name: /Merge file update/ }).count(), 0);
+    await historyDiff.getByRole('button', { name: 'Close file history' }).click();
+
+    await page.keyboard.press('Control+k');
+    await page.keyboard.press('Alt+2');
+    const messages = search.getByRole('searchbox', { name: 'Text in a commit message' });
+    assert.equal(await messages.evaluate((element) => element === document.activeElement), true);
+    await messages.fill('SEARCHABLE TEXT IN THE COMMIT BODY');
+    await messages.press('Enter');
+    await search.getByRole('button', { name: /Add the archive/ }).waitFor();
+    await page.keyboard.press('Alt+3');
+    await search.getByRole('searchbox', { name: 'File name or repository-relative path' }).waitFor();
+    await page.keyboard.press('Alt+1');
+    await sha.waitFor();
+    await page.keyboard.press('Alt+3');
+    await search.getByRole('searchbox', { name: 'File name or repository-relative path' }).fill('current name');
+    await search.getByRole('button', { name: 'current name.txt', exact: true }).click();
+    await search.waitFor({ state: 'hidden' });
+    await fileHistory.getByRole('button', { name: /Merge file update/, pressed: true }).waitFor();
+    const divider = page.getByRole('separator', { name: 'Resize file history' });
+    const initialWidth = (await fileHistory.boundingBox()).width;
+    await dragDivider(divider, -60, 0);
+    assert.ok((await fileHistory.boundingBox()).width < initialWidth);
+    const draggedWidth = (await fileHistory.boundingBox()).width;
+    await divider.press('ArrowRight');
+    const resizedWidth = (await fileHistory.boundingBox()).width;
+    assert.equal(resizedWidth, draggedWidth + 10);
+    await historyDiff.getByText('+A merged line', { exact: true }).waitFor();
+    await fileHistory.getByRole('button', { name: /Update the archive/ }).waitFor();
+    await fileHistory.getByRole('button', { name: /Add the archive/ }).click();
+    await historyDiff.getByText('+An old line', { exact: true }).waitFor();
+    assert.equal(await historyDiff.getByText('+An unrelated line', { exact: true }).count(), 0);
+    await fileHistory.getByRole('button', { name: /Rename the archive/ }).click();
+    await historyDiff.getByText('rename to current name.txt', { exact: true }).waitFor();
+    await historyDiff.getByRole('button', { name: 'Close file history' }).click();
+    await diff.getByText('+An old line', { exact: true }).waitFor();
+
+    await page.keyboard.press('Control+k');
+    await search.waitFor();
+    await page.keyboard.press('Alt+3');
+    await search.getByRole('searchbox', { name: 'File name or repository-relative path' }).fill('current name');
+    await search.getByRole('button', { name: 'current name.txt', exact: true }).click();
+    await fileHistory.waitFor();
+    assert.equal((await fileHistory.boundingBox()).width, resizedWidth);
+    await historyDiff.getByRole('button', { name: 'Close file history' }).click();
+
+    await diff.getByRole('button', { name: 'Close diff' }).click();
+    writeFileSync(join(repo, 'current name.txt'), 'A working copy edit\n');
+    writeFileSync(join(repo, 'untracked.txt'), 'No commits yet\n');
+    await page.getByRole('button', { name: 'Local Changes', exact: true }).click();
+    const local = page.getByRole('complementary', { name: 'Local changes' });
+    await chooseFileHistory(local.locator('button.file').filter({ hasText: 'current name.txt' }));
+    await fileHistory.getByRole('button', { name: /Merge file update/, pressed: true }).waitFor();
+    await historyDiff.getByRole('button', { name: 'Close file history' }).click();
+    await chooseFileHistory(local.locator('button.file').filter({ hasText: 'untracked.txt' }));
+    await historyDiff.getByText('No commits found for this file.').waitFor();
+    await historyDiff.getByRole('button', { name: 'Close file history' }).click();
+
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    await page.getByRole('button', { name: 'other fixture', exact: true, pressed: true }).waitFor();
+    await page.getByRole('button', { name: /Search Ctrl\+K/ }).click();
+    await sha.fill(oldSha);
+    await sha.press('Enter');
+    await search.getByText('No matching commits.').waitFor();
+  } finally {
+    await app.close();
+  }
+});
+
 test('show action commands in each repository tab’s footer history', { timeout: 30_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-commands-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));

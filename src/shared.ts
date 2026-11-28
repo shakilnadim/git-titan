@@ -28,6 +28,7 @@ export type Repository = {
 };
 
 export type ChangedFile = { status: string; path: string; previousPath?: string };
+export type FileHistoryEntry = { commit: Commit; file: ChangedFile };
 export type ChangeGroup = 'staged' | 'unstaged';
 export type LocalChanges = Record<ChangeGroup, ChangedFile[]> & { mergeHead?: string; squashSource?: string };
 export type LocalLineStats = { added: number; removed: number };
@@ -79,6 +80,13 @@ export type Titan = {
   close: (path: string) => Promise<TabSession>;
   details: (repository: string, id: string, manual?: boolean) => Promise<CommitDetails>;
   copyCommitSha: (repository: string, id: string) => Promise<void>;
+  findCommitsBySha: (repository: string, query: string) => Promise<Commit[]>;
+  findCommitsByMessage: (repository: string, query: string) => Promise<Commit[]>;
+  trackedFiles: (repository: string) => Promise<string[]>;
+  fileHistory: (repository: string, file: string, start?: string) => Promise<FileHistoryEntry[]>;
+  fileHistoryDiff: (repository: string, file: string, commitId: string, wholeFile?: boolean, start?: string) => Promise<string>;
+  fileMenu: (repository: string, file: string, start?: string) => Promise<void>;
+  onFileHistory: (listener: (repository: string, file: string, start?: string) => void) => () => void;
   diff: (repository: string, id: string, fileIndex: number, wholeFile?: boolean) => Promise<string>;
   changes: (repository: string, manual?: boolean) => Promise<LocalChanges>;
   localLineStats: (repository: string) => Promise<LocalLineStats>;

@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, createCommit, deleteLocalBranch, deleteRemoteBranch, getConflict, getDetails, getDiff, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, mergeBranches, openRepository, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
-import type { ChangeGroup, CommitDetails, ConflictResolution, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
+import { abortMerge, createCommit, deleteLocalBranch, deleteRemoteBranch, findCommitsByMessage, findCommitsBySha, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import type { ChangeGroup, Commit, CommitDetails, ConflictResolution, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
 const dist = join(__dirname, '../../dist');
@@ -14,6 +14,8 @@ let window: BrowserWindow | null = null;
 let session: TabSession = { tabs: [], activePath: null };
 let restoring: Promise<void> | undefined;
 let cachedDetails: { path: string; id: string; result: Promise<CommitDetails> } | undefined;
+const searchedCommits = new Map<string, Map<string, Commit>>();
+const fileHistories = new Map<string, Map<string, Map<string, FileHistoryEntry>>>();
 const mutations = new Set<string>();
 let mutationRevision = 0;
 
@@ -27,8 +29,8 @@ function requireWindow(event: IpcMainInvokeEvent) {
 }
 
 function requireCommit(event: IpcMainInvokeEvent, path: string, id: string) {
-  const commit = requireRepository(event, path).commits.find((entry) => entry.id === id);
-  if (!commit) throw new Error('The commit is outside the loaded repository history.');
+  const commit = requireRepository(event, path).commits.find((entry) => entry.id === id) ?? searchedCommits.get(path)?.get(id);
+  if (!commit) throw new Error('The commit is outside the loaded history and search results.');
   return commit;
 }
 
@@ -37,6 +39,16 @@ function requireRepository(event: IpcMainInvokeEvent, path: string) {
   const tab = session.tabs.find((entry) => entry.path === path);
   if (!tab || !('repo' in tab)) throw new Error('Open a repository to use this action.');
   return tab.repo;
+}
+
+async function searchCommits(path: string, run: () => Promise<Commit[]>) {
+  const results = await withCommandHistory(path, run);
+  if (session.tabs.some((tab) => tab.path === path)) {
+    const commits = searchedCommits.get(path) ?? new Map<string, Commit>();
+    for (const commit of results) commits.set(commit.id, commit);
+    searchedCommits.set(path, commits);
+  }
+  return results;
 }
 
 function hasBranch(repo: Repository, name: string, kind: 'branch' | 'remote') {
@@ -187,6 +199,8 @@ app.whenReady().then(() => {
     const tabs = session.tabs.filter((tab) => tab.path !== path);
     const activePath = session.activePath === path ? (tabs[index] ?? tabs[index - 1])?.path ?? null : session.activePath;
     if (cachedDetails?.path === path) cachedDetails = undefined;
+    searchedCommits.delete(path);
+    fileHistories.delete(path);
     return saveSession({ tabs, activePath });
   });
 
@@ -199,6 +213,51 @@ app.whenReady().then(() => {
 
   ipcMain.handle('repo:copy-commit-sha', (event, path: string, id: string) => {
     clipboard.writeText(requireCommit(event, path, id).id);
+  });
+
+  ipcMain.handle('search:sha', (event, path: string, query: unknown) => {
+    requireRepository(event, path);
+    if (typeof query !== 'string') throw new Error('Enter a commit SHA.');
+    return searchCommits(path, () => findCommitsBySha(path, query));
+  });
+  ipcMain.handle('search:message', (event, path: string, query: unknown) => {
+    const repo = requireRepository(event, path);
+    if (typeof query !== 'string') throw new Error('Enter a commit message to search for.');
+    return searchCommits(path, () => findCommitsByMessage(repo, query));
+  });
+  ipcMain.handle('search:files', (event, path: string) => {
+    requireRepository(event, path);
+    return withCommandHistory(path, () => getTrackedFiles(path));
+  });
+  ipcMain.handle('search:file-history', async (event, path: string, file: unknown, start?: string) => {
+    const repo = requireRepository(event, path);
+    if (typeof file !== 'string') throw new Error('Enter a file path relative to this repository.');
+    const revision = start === undefined ? repo.head : requireCommit(event, path, start).id;
+    const entries = await withCommandHistory(path, () => getFileHistory(repo, file, revision));
+    if (session.tabs.some((tab) => tab.path === path)) {
+      const files = fileHistories.get(path) ?? new Map<string, Map<string, FileHistoryEntry>>();
+      const key = JSON.stringify([file, start]);
+      const history = files.get(key) ?? new Map<string, FileHistoryEntry>();
+      for (const entry of entries) history.set(entry.commit.id, entry);
+      files.set(key, history);
+      fileHistories.set(path, files);
+    }
+    return entries;
+  });
+  ipcMain.handle('search:file-history-diff', (event, path: string, file: string, id: string, wholeFile?: boolean, start?: string) => {
+    requireRepository(event, path);
+    const entry = fileHistories.get(path)?.get(JSON.stringify([file, start]))?.get(id);
+    if (!entry) throw new Error('This commit is outside the file history.');
+    return withCommandHistory(path, () => getDiff(path, entry.commit, entry.file, wholeFile));
+  });
+  ipcMain.handle('repo:file-menu', (event, path: string, file: unknown, start?: string) => {
+    const owner = requireWindow(event);
+    requireRepository(event, path);
+    if (typeof file !== 'string' || !file || file.includes('\0')) throw new Error('Choose a file to view its history.');
+    if (start !== undefined) requireCommit(event, path, start);
+    Menu.buildFromTemplate([{ id: 'file-history', label: 'File history', click: () => {
+      if (!owner.isDestroyed()) owner.webContents.send('repo:file-history-requested', path, file, start);
+    } }]).popup({ window: owner });
   });
 
   ipcMain.handle('repo:diff', async (event, path: string, id: string, index: number, wholeFile?: boolean) => {

@@ -4,7 +4,8 @@ import { CommandHistory } from './command-history';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
 import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
 import { PaneDivider, PaneLayoutProvider, ResizableList } from './pane-layout';
-import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, LocalLineStats, PullRequestSource, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
+import { RepositorySearch } from './repository-search';
+import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, FileHistoryEntry, LocalChanges, LocalLineStats, PullRequestSource, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
 import './style.css';
 
 const colors = ['#96d8a2', '#87b8f5', '#d4a4fa', '#efb479', '#70cecb', '#ec91a8'];
@@ -16,6 +17,7 @@ type StashFileSelection = { path: string; stashId: string; stashGroup: StashGrou
 type FileSelection = ({ path: string } & ({ commitId: string; index: number } | { group: ChangeGroup })) | StashFileSelection;
 type HistorySelection = string | null | StashEntry;
 type SelectFile = (file: FileSelection) => void;
+type OpenFileMenu = (event: MouseEvent, file: string, start?: string) => void;
 type SuccessNotice = { id: number; path: string; text: string };
 type StashControls = {
   busy: boolean;
@@ -596,6 +598,9 @@ function FileDiff({ path, file, conflict, onClose }: {
   const [wholeFile, setWholeFile] = useState(false);
   const group = 'stashId' in file ? file.stashGroup : 'group' in file ? file.group : undefined;
   const closeLabel = conflict ? 'Close conflict resolver' : 'Close diff';
+  const loadPatch = useCallback(() => 'stashId' in file ? window.titan.stashDiff(path, file.stashId, file.stashGroup, file.index, wholeFile)
+    : 'group' in file ? window.titan.localDiff(path, file.group, file.path, wholeFile) : window.titan.diff(path, file.commitId, file.index, wholeFile),
+  [path, file, wholeFile]);
   return <section className="diff" aria-label={conflict ? 'Conflict resolver' : 'Diff viewer'}>
     <div className="pane-heading diff-heading">
       <span className="truncate" title={file.path}>{file.path}{group && <small className={conflict ? 'conflict-label' : 'diff-group'}>{conflict ? 'Conflict' : group}</small>}</span>
@@ -604,11 +609,11 @@ function FileDiff({ path, file, conflict, onClose }: {
       </button>}
       <button type="button" className="close-icon close-diff" aria-label={closeLabel} title={closeLabel} autoFocus onClick={onClose} />
     </div>
-    {conflict ?? <Patch key={String(wholeFile)} path={path} file={file} wholeFile={wholeFile} />}
+    {conflict ?? <Patch key={String(wholeFile)} load={loadPatch} wholeFile={wholeFile} />}
   </section>;
 }
 
-function Patch({ path, file, wholeFile }: { path: string; file: FileSelection; wholeFile: boolean }) {
+function Patch({ load, wholeFile }: { load: () => Promise<string>; wholeFile: boolean }) {
   const [patch, setPatch] = useState<string>();
   const [error, setError] = useState('');
   const [lineLimit, setLineLimit] = useState(5_000);
@@ -616,11 +621,9 @@ function Patch({ path, file, wholeFile }: { path: string; file: FileSelection; w
     let active = true;
     setPatch(undefined);
     setError('');
-    const result = 'stashId' in file ? window.titan.stashDiff(path, file.stashId, file.stashGroup, file.index, wholeFile)
-      : 'group' in file ? window.titan.localDiff(path, file.group, file.path, wholeFile) : window.titan.diff(path, file.commitId, file.index, wholeFile);
-    result.then((value) => { if (active) setPatch(value); }, (reason) => { if (active) setError(message(reason)); });
+    load().then((value) => { if (active) setPatch(value); }, (reason) => { if (active) setError(message(reason)); });
     return () => { active = false; };
-  }, [path, file, wholeFile]);
+  }, [load]);
 
   if (error) return <p className="panel-note error" role="alert">{error}</p>;
   if (!patch) return <p className="panel-note">{patch === undefined ? 'Loading diff…' : 'No patch to display.'}</p>;
@@ -664,15 +667,60 @@ function Patch({ path, file, wholeFile }: { path: string; file: FileSelection; w
   </pre>;
 }
 
-function FileButton({ file, selected, disabled, onClick }: {
+type OpenFileHistory = { path: string; entries: FileHistoryEntry[]; start?: string };
+
+function FileHistoryViewer({ repository, history, onClose }: {
+  repository: string;
+  history: OpenFileHistory;
+  onClose: () => void;
+}) {
+  const [selected, setSelected] = useState<FileHistoryEntry | undefined>(history.entries[0]);
+  const [wholeFile, setWholeFile] = useState(false);
+  const id = selected?.commit.id ?? '';
+  const loadPatch = useCallback(() => window.titan.fileHistoryDiff(repository, history.path, id, wholeFile, history.start),
+    [repository, history.path, id, wholeFile, history.start]);
+  const { path, previousPath } = selected?.file ?? { path: history.path };
+  const name = previousPath ? `${previousPath} → ${path}` : path;
+
+  return <div className="file-history-workspace">
+    <aside className="file-history-sidebar" aria-label="File history">
+      <div className="pane-heading"><span className="truncate" title={history.path}>{history.path}</span>
+        <span className="file-history-count">{history.entries.length} {history.entries.length === 1 ? 'commit' : 'commits'}</span>
+      </div>
+      <ul className="search-results" aria-label="File commits">
+        {history.entries.map((entry) => <li key={entry.commit.id}>
+          <button type="button" aria-pressed={entry === selected} onClick={() => setSelected(entry)}>
+            <strong>{entry.commit.subject || '(no subject)'}</strong>
+            <span><code>{entry.commit.id.slice(0, 7)}</code> · {entry.commit.author} · {shortDate.format(new Date(entry.commit.date))}</span>
+          </button>
+        </li>)}
+      </ul>
+    </aside>
+    <PaneDivider pane="file-history" />
+    <section className="file-history-diff" aria-label="File history diff">
+      <div className="pane-heading diff-heading">
+        <span className="truncate" title={name}>{name}</span>
+        {selected && <button type="button" className="refresh-changes diff-toggle" onClick={() => setWholeFile(!wholeFile)}>
+          {wholeFile ? 'Show changes only' : 'Show whole file'}
+        </button>}
+        <button type="button" className="close-icon close-diff" aria-label="Close file history" title="Close file history" onClick={onClose} />
+      </div>
+      {selected ? <Patch key={`${id}:${wholeFile}`} load={loadPatch} wholeFile={wholeFile} />
+        : <p className="panel-note">No commits found for this file.</p>}
+    </section>
+  </div>;
+}
+
+function FileButton({ file, selected, disabled, onClick, onContextMenu }: {
   file: ChangedFile;
   selected: boolean;
   disabled?: boolean;
   onClick: () => void;
+  onContextMenu: (event: MouseEvent) => void;
 }) {
   const { status, path, previousPath } = file;
   const label = previousPath ? `${previousPath} → ${path}` : path;
-  return <button className="file" type="button" title={label} aria-pressed={selected} disabled={disabled} onClick={onClick}>
+  return <button className="file" type="button" title={label} aria-pressed={selected} disabled={disabled} onClick={onClick} onContextMenu={onContextMenu}>
     <span className={`file-status ${status}`} title={statusLabels[status]}>{status}</span><span className="truncate">{label}</span>
   </button>;
 }
@@ -771,12 +819,13 @@ function ConflictResolver({ repo, file, onResolved, onError }: {
   </div>;
 }
 
-function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, consumeCommitSelection, onSuccess, onError }: {
+function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, onFileMenu, consumeCommitSelection, onSuccess, onError }: {
   repo: Repository;
   commit: Commit;
   pullSource?: PullRequestSource;
   fileIndex?: number;
   onSelectFile: SelectFile;
+  onFileMenu: OpenFileMenu;
   consumeCommitSelection: (id: string) => boolean;
   onSuccess: (text: string) => void;
   onError: (error: string) => void;
@@ -812,16 +861,18 @@ function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, consumeC
     {details?.files.length === 0 && <p className="panel-note">No changed files.</p>}
     {details && details.files.length > 0 && <div className="files">
       {details.files.map((file, index) => <FileButton key={file.path} file={file} selected={fileIndex === index}
+        onContextMenu={(event) => onFileMenu(event, file.path, commit.id)}
         onClick={() => onSelectFile({ commitId: commit.id, index, path: file.path })} />)}
     </div>}
   </aside>;
 }
 
-function StashInspector({ path, stash, selectedFile, onSelectFile }: {
+function StashInspector({ path, stash, selectedFile, onSelectFile, onFileMenu }: {
   path: string;
   stash: StashEntry;
   selectedFile?: StashFileSelection;
   onSelectFile: SelectFile;
+  onFileMenu: OpenFileMenu;
 }) {
   const [details, setDetails] = useState<StashDetails>();
   const [error, setError] = useState('');
@@ -846,6 +897,7 @@ function StashInspector({ path, stash, selectedFile, onSelectFile }: {
         <div className="file-group-content">
           {details[group].map((file, index) => <FileButton key={file.path} file={file}
             selected={selectedFile?.stashGroup === group && selectedFile.index === index}
+            onContextMenu={(event) => onFileMenu(event, file.previousPath ?? file.path)}
             onClick={() => onSelectFile({ stashId: stash.id, stashGroup: group, index, path: file.path })} />)}
         </div>
       </section>)}
@@ -853,13 +905,14 @@ function StashInspector({ path, stash, selectedFile, onSelectFile }: {
   </aside>;
 }
 
-function LocalInspector({ path, changes, error, refreshChanges, selectedFile, onSelectFile, onReplaceDiff, onRefresh, onCommit, onSuccess, onError }: {
+function LocalInspector({ path, changes, error, refreshChanges, selectedFile, onSelectFile, onFileMenu, onReplaceDiff, onRefresh, onCommit, onSuccess, onError }: {
   path: string;
   changes?: LocalChanges;
   error: string;
   refreshChanges: (force?: boolean, manual?: boolean) => Promise<LocalChanges | undefined>;
   selectedFile?: FileSelection;
   onSelectFile: SelectFile;
+  onFileMenu: OpenFileMenu;
   onReplaceDiff: (previous: FileSelection, next: FileSelection | undefined) => void;
   onRefresh: () => void;
   onCommit: (repo: Repository) => void;
@@ -958,6 +1011,7 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
         <div className="file-group-content">
           {conflicts.map((file) => <div className="local-file-row conflict-file" key={file.path}>
             <FileButton file={file} selected={Boolean(selectedFile && 'group' in selectedFile && selectedFile.group === 'unstaged' && selectedFile.path === file.path)}
+              onContextMenu={(event) => onFileMenu(event, file.path)}
               onClick={() => onSelectFile({ group: 'unstaged', path: file.path })} />
             <button type="button" className="staging-button" aria-label={`Resolve ${file.path}`}
               onClick={() => onSelectFile({ group: 'unstaged', path: file.path })}>Resolve</button>
@@ -978,6 +1032,7 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
               const action = group === 'staged' ? 'Unstage' : 'Stage';
               return <div className="local-file-row" key={file.path}>
                 <FileButton file={file} disabled={Boolean(operation)}
+                  onContextMenu={(event) => onFileMenu(event, file.previousPath ?? file.path)}
                   selected={Boolean(selectedFile && 'group' in selectedFile && selectedFile.group === group && selectedFile.path === file.path)}
                   onClick={() => onSelectFile({ group, path: file.path })} />
                 <button type="button" className="staging-button" aria-label={`${action} ${file.path}`} disabled={Boolean(operation)}
@@ -1011,15 +1066,19 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
   </aside>;
 }
 
-function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate, onSuccess }: {
+function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull, onPush, onRepositoryUpdate, onSuccess }: {
   repo: Repository;
   syncing?: RemoteAction;
+  searchOpen: boolean;
+  onCloseSearch: () => void;
   onPull: () => void;
   onPush: () => void;
   onRepositoryUpdate: (repo: Repository) => void;
   onSuccess: (path: string, text: string) => void;
 }) {
   const [selected, setSelected] = useState<HistorySelection>(null);
+  const [searchCommit, setSearchCommit] = useState<Commit>();
+  const [fileHistory, setFileHistory] = useState<OpenFileHistory>();
   const pendingCommitSelection = useRef<string | null>(null);
   const [file, setFile] = useState<FileSelection>();
   const [stashes, setStashes] = useState<StashEntry[]>();
@@ -1039,7 +1098,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   const workspace = useRef<HTMLDivElement>(null);
   const statusRequest = useRef<Promise<LocalChanges | undefined> | undefined>(undefined);
   const lineStatsRequest = useRef<Promise<LocalLineStats | undefined> | undefined>(undefined);
-  const commit = repo.commits.find(({ id }) => id === selected);
+  const commit = repo.commits.find(({ id }) => id === selected) ?? (searchCommit?.id === selected ? searchCommit : undefined);
   const stash = selected && typeof selected === 'object' ? selected : undefined;
   const destination = repo.upstream ? `${repo.upstream.remote}/${repo.upstream.ref.slice('refs/heads/'.length)}` : undefined;
   const diffKind = file && ('stashId' in file ? `${file.stashId}:${file.stashGroup}` : 'group' in file ? file.group : file.commitId);
@@ -1100,7 +1159,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   }, []);
 
   const externalRepositoryChanged = useEffectEvent((next: Repository) => {
-    if (typeof selected === 'string' && (selected === repo.head || !next.commits.some(({ id }) => id === selected))) {
+    if (typeof selected === 'string' && (selected === repo.head || (searchCommit?.id !== selected && !next.commits.some(({ id }) => id === selected)))) {
       pendingCommitSelection.current = null;
       setSelected(next.head || next.commits[0]?.id || '');
       if (selected !== next.head) setFile(undefined);
@@ -1150,6 +1209,20 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
     if (entry) setStashToRemove(entry);
   }), [repo.path, stashBusy, stashes, syncing]);
 
+  useEffect(() => {
+    let request = 0;
+    const unsubscribe = window.titan.onFileHistory((repository, path, start) => {
+      if (repository !== repo.path) return;
+      const token = ++request;
+      window.titan.fileHistory(repository, path, start).then((entries) => {
+        if (token === request) setFileHistory({ path, entries, start });
+      }, (reason) => {
+        if (token === request) setSidebarError(message(reason));
+      });
+    });
+    return () => { request++; unsubscribe(); };
+  }, [repo.path]);
+
   function clearFile() {
     setFile(undefined);
   }
@@ -1169,6 +1242,23 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   function selectRef(id: string) {
     selectCommit(id);
     workspace.current?.querySelector(`[data-commit-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
+
+  function selectSearchResult(result: Commit) {
+    setFileHistory(undefined);
+    setSearchCommit(result);
+    selectRef(result.id);
+    onCloseSearch();
+  }
+
+  function openFileHistory(path: string, entries: FileHistoryEntry[]) {
+    setFileHistory({ path, entries });
+    onCloseSearch();
+  }
+
+  function openFileMenu(event: MouseEvent, path: string, start?: string) {
+    event.preventDefault();
+    void window.titan.fileMenu(repo.path, path, start).catch((reason) => setSidebarError(message(reason)));
   }
 
   function selectStash(entry: StashEntry) {
@@ -1319,7 +1409,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
       {mergeToAbort && <button type="button" className="action-button abort-merge" disabled={aborting || Boolean(syncing)}
         onClick={() => setPendingAbort(mergeToAbort)}>{aborting ? 'Aborting…' : 'Abort merge'}</button>}
     </div>
-    <div className="workspace" ref={workspace}>
+    <div className="workspace" ref={workspace} hidden={Boolean(fileHistory)}>
       <Sidebar repo={repo} selected={commit?.id ?? ''} stashes={stashes} selectedStash={stash} actionForm={actionForm} setActionForm={setActionForm}
         onSelect={selectRef} onSelectStash={selectStash} onBranchChanged={branchChanged}
         onMergeChanged={mergeChanged} onSuccess={showSuccess} onError={setSidebarError}
@@ -1335,13 +1425,15 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
       <PaneDivider pane="details" />
       <div className="details-pane">
         {selected === null ? <LocalInspector key={repo.path} path={repo.path} changes={changes} error={changesError} refreshChanges={refreshChanges} selectedFile={file} onSelectFile={setFile}
-          onReplaceDiff={replaceDiff} onRefresh={clearFile} onCommit={onRepositoryUpdate} onSuccess={showSuccess} onError={setSidebarError} /> :
-          stash ? <StashInspector key={stash.id} path={repo.path} stash={stash} selectedFile={file && 'stashId' in file ? file : undefined} onSelectFile={setFile} /> :
+          onFileMenu={openFileMenu} onReplaceDiff={replaceDiff} onRefresh={clearFile} onCommit={onRepositoryUpdate} onSuccess={showSuccess} onError={setSidebarError} /> :
+          stash ? <StashInspector key={stash.id} path={repo.path} stash={stash} selectedFile={file && 'stashId' in file ? file : undefined} onSelectFile={setFile} onFileMenu={openFileMenu} /> :
           commit ? <Inspector key={`${repo.path}\0${commit.id}`} repo={repo} commit={commit} pullSource={pullSources.get(commit.id)} fileIndex={file && 'commitId' in file ? file.index : undefined}
-            onSelectFile={setFile} consumeCommitSelection={consumeCommitSelection} onSuccess={showSuccess} onError={setSidebarError} /> :
+            onSelectFile={setFile} onFileMenu={openFileMenu} consumeCommitSelection={consumeCommitSelection} onSuccess={showSuccess} onError={setSidebarError} /> :
           <aside className="inspector" aria-label="Commit details"><div className="pane-heading">Commit details</div><p className="panel-note">Select a commit to inspect its changes.</p></aside>}
       </div>
     </div>
+    {fileHistory && <FileHistoryViewer key={`${fileHistory.path}\0${fileHistory.start ?? ''}\0${fileHistory.entries[0]?.commit.id ?? ''}`}
+      repository={repo.path} history={fileHistory} onClose={() => setFileHistory(undefined)} />}
     {stashToRemove && <Popup heading="Remove stash?" onDismiss={() => setStashToRemove(undefined)} actions={<>
       <button className="open-button secondary" type="button" autoFocus onClick={() => setStashToRemove(undefined)}>Cancel</button>
       <button className="open-button danger-button" type="button" onClick={() => {
@@ -1354,6 +1446,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
       <button className="open-button danger-button" type="button" onClick={() => void abortMerge(pendingAbort)}>Abort merge</button>
     </>}>Conflict resolutions and edits made during this merge can be lost.</Popup>}
     {sidebarError && <ErrorPopup error={sidebarError} onDismiss={() => setSidebarError('')} />}
+    {searchOpen && <RepositorySearch repo={repo} onDismiss={onCloseSearch} onCommit={selectSearchResult} onFileHistory={openFileHistory} />}
   </>;
 }
 
@@ -1369,6 +1462,7 @@ function RepositoryOpenButtons({ opening, onOpen, secondary }: {
 }
 
 function App() {
+  const [searchOpen, setSearchOpen] = useState(false);
   const [commandHistoryPreferences, setCommandHistoryPreferences] = useState(() => new Map<string | null, boolean>());
   const [session, setSession] = useState<TabSession>();
   const [opening, setOpening] = useState<'local' | 'wsl'>();
@@ -1386,6 +1480,16 @@ function App() {
   const sync = repo ? syncStatus[repo.path] : undefined;
   const syncNotice = sync?.branch === repo?.branch ? sync : undefined;
   const publishOptions = repo && !repo.upstream && publish?.path === repo.path && publish.branch === repo.branch ? publish : undefined;
+
+  useEffect(() => {
+    function openSearch(event: KeyboardEvent) {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      setSearchOpen(true);
+    }
+    window.addEventListener('keydown', openSearch);
+    return () => window.removeEventListener('keydown', openSearch);
+  }, []);
 
   useEffect(() => {
     window.titan.session().then(setSession, (reason) => {
@@ -1484,6 +1588,8 @@ function App() {
               onClick={() => void update(() => window.titan.close(tab.path))} />
           </div>)}
         </div>
+        <button type="button" className="repository-search-trigger" onClick={() => setSearchOpen(true)}
+          aria-keyshortcuts="Control+K Meta+K">Search <kbd>Ctrl+K</kbd></button>
         <RepositoryOpenButtons opening={opening} onOpen={open} secondary />
       </>}
     </header>
@@ -1502,6 +1608,7 @@ function App() {
     </div>}
     {session?.tabs.map((tab) => <Activity key={tab.path} mode={tab.path === session.activePath ? 'visible' : 'hidden'}>
       {'repo' in tab ? <RepositoryWorkspace repo={tab.repo} syncing={syncStatus[tab.path]?.running} onRepositoryUpdate={updateRepository}
+        searchOpen={searchOpen && tab.path === session.activePath} onCloseSearch={() => setSearchOpen(false)}
         onSuccess={notifySuccess}
         onPull={() => void syncRepository(tab.repo, 'pull')} onPush={() => push(tab.repo)} /> : <section className="welcome">
         <div className="welcome-card">
@@ -1521,6 +1628,7 @@ function App() {
         </> : <p role="status">Restoring repositories…</p>}
       </div>
     </section>}
+    {searchOpen && !repo && <RepositorySearch onDismiss={() => setSearchOpen(false)} />}
     <footer className="app-footer">
       <div className="statusbar">
         <button type="button" className="command-toggle" aria-expanded={showCommands} aria-controls={showCommands ? 'command-history' : undefined}

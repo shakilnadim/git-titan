@@ -16,6 +16,17 @@ const titan: Titan = {
   close: (path) => ipcRenderer.invoke('repo:close', path),
   details: (path, id, manual) => ipcRenderer.invoke('repo:details', path, id, manual),
   copyCommitSha: (path, id) => ipcRenderer.invoke('repo:copy-commit-sha', path, id),
+  findCommitsBySha: (path, query) => ipcRenderer.invoke('search:sha', path, query),
+  findCommitsByMessage: (path, query) => ipcRenderer.invoke('search:message', path, query),
+  trackedFiles: (path) => ipcRenderer.invoke('search:files', path),
+  fileHistory: (path, file, start) => ipcRenderer.invoke('search:file-history', path, file, start),
+  fileHistoryDiff: (path, file, id, wholeFile, start) => ipcRenderer.invoke('search:file-history-diff', path, file, id, wholeFile, start),
+  fileMenu: (path, file, start) => ipcRenderer.invoke('repo:file-menu', path, file, start),
+  onFileHistory: (listener) => {
+    const receive = (_event: Electron.IpcRendererEvent, path: string, file: string, start?: string) => listener(path, file, start);
+    ipcRenderer.on('repo:file-history-requested', receive);
+    return () => ipcRenderer.removeListener('repo:file-history-requested', receive);
+  },
   diff: (path, id, fileIndex, wholeFile) => ipcRenderer.invoke('repo:diff', path, id, fileIndex, wholeFile),
   changes: (path, manual) => ipcRenderer.invoke('repo:changes', path, manual),
   localLineStats: (path) => ipcRenderer.invoke('repo:local-line-stats', path),

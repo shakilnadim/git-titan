@@ -4,12 +4,14 @@ import { isDeepStrictEqual } from 'node:util';
 import { scanConflictBlocks } from '../conflicts.js';
 import { exec } from './commands.cjs';
 import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
-import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, LocalLineStats, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
+import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, FileHistoryEntry, LocalChanges, LocalLineStats, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
 
 const historyLimit = 300;
 const squashSourceTrailer = 'Git-Titan-Squash-Source';
 const squashSourceIdTrailer = 'Git-Titan-Squash-Source-Commit';
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const commitFormat = `--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%(trailers:key=${squashSourceTrailer},valueonly,separator=%x1f)%x00%(trailers:key=${squashSourceIdTrailer},valueonly,separator=%x1f)`;
+const logOptions = ['--no-show-signature', '--no-notes', '--no-decorate', '--encoding=UTF-8', '-z', commitFormat];
 
 async function git(folder: string, args: string[], options: {
   onExitOne?: 'empty' | 'diff'; input?: string; timeout?: number; network?: boolean; literalPathspecs?: boolean;
@@ -97,13 +99,7 @@ async function repositoryState(path: string) {
   return { head: head.trim(), branch, refs, ...await remoteSettings(path, branch) };
 }
 
-async function loadHistory(path: string, state: Awaited<ReturnType<typeof repositoryState>>): Promise<Repository> {
-  // ponytail: load one bounded page. Older history can be added when browsing past it matters.
-  const history = await git(path, [
-    'log', '--branches', '--remotes', '--tags', '--topo-order', '--no-show-signature', '--no-notes', '--no-decorate', '--encoding=UTF-8', '-z', `--max-count=${historyLimit + 1}`,
-    `--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%(trailers:key=${squashSourceTrailer},valueonly,separator=%x1f)%x00%(trailers:key=${squashSourceIdTrailer},valueonly,separator=%x1f)`,
-    ...(state.head ? [state.head] : []), '--',
-  ]);
+function parseCommits(history: string) {
   const fields = history.split('\0');
   const commits: Commit[] = [];
   for (let index = 0; index + 6 < fields.length; index += 7) {
@@ -114,7 +110,70 @@ async function loadHistory(path: string, state: Awaited<ReturnType<typeof reposi
     commits.push({ id, parents: parentIds, author, date, subject, squashSource,
       squashSourceId: squashSource && objectId.test(sourceId.trim()) ? sourceId.trim() : undefined });
   }
+  return commits;
+}
+
+async function loadHistory(path: string, state: Awaited<ReturnType<typeof repositoryState>>): Promise<Repository> {
+  // ponytail: load one bounded page. Search can find commits beyond it.
+  const commits = parseCommits(await git(path, [
+    'log', '--branches', '--remotes', '--tags', '--topo-order', ...logOptions, `--max-count=${historyLimit + 1}`,
+    ...(state.head ? [state.head] : []), '--',
+  ]));
   return { path, name: basename(path), wslDistro: wslLocation(path)?.distro, ...state, commits: commits.slice(0, historyLimit), hasOlderCommits: commits.length > historyLimit };
+}
+
+export async function findCommitsBySha(path: string, query: string) {
+  if (!/^[0-9a-f]{4,64}$/i.test(query)) throw new Error('Enter at least 4 hexadecimal characters from a commit SHA.');
+  const objects = await git(path, ['rev-parse', `--disambiguate=${query.toLowerCase()}`]);
+  if (!objects) return [];
+  const types = await git(path, ['cat-file', '--batch-check=%(objectname) %(objecttype)'], { input: objects });
+  const commits = types.split(/\r?\n/).flatMap((row) => {
+    const [id, type] = row.split(' ');
+    return type === 'commit' && objectId.test(id) ? [id] : [];
+  });
+  if (!commits.length) return [];
+  return parseCommits(await git(path, ['log', '--no-walk', ...logOptions, ...commits.slice(0, 100), '--']));
+}
+
+export async function findCommitsByMessage(repo: Repository, query: string) {
+  if (!query.trim() || query.includes('\0')) throw new Error('Enter a commit message to search for.');
+  return parseCommits(await git(repo.path, [
+    'log', '--branches', '--remotes', '--tags', ...logOptions, '--max-count=100', '--fixed-strings', '--regexp-ignore-case',
+    `--grep=${query}`, ...(repo.head ? [repo.head] : []), '--',
+  ]));
+}
+
+export async function getTrackedFiles(path: string) {
+  const files = await git(path, ['ls-files', '--cached', '-z']);
+  return [...new Set(files.split('\0').filter(Boolean))];
+}
+
+export async function getFileHistory(repo: Repository, file: string, start = repo.head): Promise<FileHistoryEntry[]> {
+  const relativePath = file.replace(/^\.\//, '');
+  if (!relativePath || relativePath.includes('\0') || posix.isAbsolute(relativePath) ||
+    relativePath.split('/').some((part) => !part || part === '.' || part === '..')) {
+    throw new Error('Enter a file path relative to this repository.');
+  }
+  if (!start) return [];
+  const output = await git(repo.path, [
+    'log', '--follow', '--diff-merges=first-parent', '--name-status', '--no-show-signature', '--no-notes', '--no-decorate', '--encoding=UTF-8',
+    '-z', '--format=%x00%H%x00%P%x00%an%x00%aI%x00%s', start, '--', relativePath,
+  ]);
+  const fields = output.split('\0');
+  const entries: FileHistoryEntry[] = [];
+  for (let index = 0; index + 7 < fields.length;) {
+    const [marker, id, parents, author, date, subject, rawStatus, firstPath] = fields.slice(index, index + 8);
+    const status = rawStatus.trim()[0];
+    const renamed = status === 'R' || status === 'C';
+    const path = renamed ? fields[index + 8] : firstPath;
+    if (marker !== '' || !objectId.test(id) || !status || !path) throw new Error('Could not read the file history.');
+    entries.push({
+      commit: { id, parents: parents ? parents.split(' ') : [], author, date, subject },
+      file: { status, path, previousPath: renamed ? firstPath : undefined },
+    });
+    index += renamed ? 9 : 8;
+  }
+  return entries;
 }
 
 export async function openRepository(folder: string): Promise<Repository> {

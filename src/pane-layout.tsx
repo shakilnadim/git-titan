@@ -12,6 +12,7 @@ const listPanes = {
 const listHeight = { min: 48, max: 800 };
 const split = {
   references: { label: 'Resize References', min: 170, otherMin: 300, trailing: false, horizontal: false },
+  'file-history': { label: 'Resize file history', min: 230, otherMin: 300, trailing: false, horizontal: false },
   details: { label: 'Resize details', min: 280, otherMin: 300, trailing: true, horizontal: false },
   commit: { label: 'Resize commit form', min: 140, otherMin: 96, trailing: true, horizontal: true },
   conflict: { label: 'Resize conflict comparison', min: 0.25, otherMin: 0.25, trailing: false, horizontal: false },
@@ -59,6 +60,7 @@ export function PaneLayoutProvider({ children }: { children: ReactNode }) {
 
   const style = {
     '--references-width': sizes.references && `${sizes.references}px`,
+    '--file-history-width': sizes['file-history'] && `${sizes['file-history']}px`,
     '--details-width': sizes.details && `${sizes.details}px`,
     '--commit-height': sizes.commit && `${sizes.commit}px`,
     '--conflict-ratio': sizes.conflict,
