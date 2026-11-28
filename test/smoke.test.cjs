@@ -77,6 +77,8 @@ test('open, edit and restore a WSL repository tab', { timeout: 60_000 }, async (
     await page.getByRole('button', { name: /Commit from Ubuntu/ }).waitFor();
     assert.equal(git('log', '-1', '--format=%s'), 'Commit from Ubuntu');
     assert.equal(git('status', '--porcelain'), '');
+    git('switch', '-c', 'from-wsl-terminal');
+    await page.locator('button[aria-current="true"]').getByText('from-wsl-terminal', { exact: true }).waitFor({ timeout: 10_000 });
   } finally {
     await app.close();
   }
@@ -499,6 +501,18 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     const createBranch = references.getByRole('button', { name: 'Create', exact: true });
     const currentBranch = (name) => references.locator('button[aria-current="true"]').getByText(name, { exact: true });
     const originalHead = git('rev-parse', 'HEAD');
+    await merge.click();
+    git('switch', '-c', 'terminal/topic');
+    await currentBranch('terminal/topic').waitFor({ timeout: 10_000 });
+    git('commit', '--allow-empty', '-m', 'Commit from terminal');
+    const terminalCommit = history.getByRole('button', { name: /Commit from terminal/ });
+    await terminalCommit.waitFor({ timeout: 10_000 });
+    assert.equal(await terminalCommit.getAttribute('aria-pressed'), 'true');
+    git('switch', 'main');
+    git('branch', '-D', 'terminal/topic');
+    await currentBranch('main').waitFor({ timeout: 10_000 });
+    await terminalCommit.waitFor({ state: 'hidden', timeout: 10_000 });
+
     await featureBranch.click();
     assert.equal(git('branch', '--show-current').trim(), 'main');
     await featureBranch.dblclick();
@@ -552,12 +566,12 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     const uniqueTip = git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Unique local work').trim();
     git('update-ref', 'refs/heads/unmerged-work', uniqueTip);
     git('update-ref', 'refs/remotes/origin/topic/archive', originalHead.trim());
-    await openFolder(repo);
     const deleteDialog = page.getByRole('dialog', { name: 'Delete local branch?' });
     const deleteBranch = deleteDialog.getByRole('button', { name: 'Delete branch', exact: true });
     const forceDialog = page.getByRole('dialog', { name: 'Force delete local branch?' });
     const forceDelete = forceDialog.getByRole('button', { name: 'Force delete branch', exact: true });
     const unmergedBranch = references.getByRole('button', { name: 'unmerged-work', exact: true });
+    await unmergedBranch.waitFor({ timeout: 10_000 });
     await chooseBranchAction(unmergedBranch, 'delete-local-branch');
     await deleteBranch.click();
     await forceDialog.getByText(/unmerged-work is not fully merged/).waitFor();
@@ -574,7 +588,10 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     assert.equal(await forceDialog.count(), 0);
     assert.equal(git('rev-parse', 'refs/heads/unmerged-work'), originalHead);
     await gitError.getByRole('button', { name: 'Close' }).click();
+    const uniqueCommit = history.getByRole('button', { name: /Unique local work/ });
+    await uniqueCommit.waitFor({ state: 'hidden', timeout: 10_000 });
     git('update-ref', 'refs/heads/unmerged-work', uniqueTip);
+    await uniqueCommit.waitFor({ timeout: 10_000 });
 
     await chooseBranchAction(unmergedBranch, 'delete-local-branch');
     await deleteBranch.click();
@@ -1077,6 +1094,13 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
     const includeUntracked = page.getByRole('checkbox', { name: 'Include untracked files' });
     const save = page.getByRole('button', { name: 'Save stash' });
     const notify = (message) => page.getByRole('status').filter({ hasText: message });
+
+    git('stash', 'push', '-m', 'Created in terminal', '--include-untracked');
+    const terminalStash = history.getByRole('button', { name: /Created in terminal/ });
+    await terminalStash.waitFor({ timeout: 10_000 });
+    git('stash', 'pop', '--index');
+    await terminalStash.waitFor({ state: 'hidden', timeout: 10_000 });
+    assert.equal(git('status', '--porcelain=v2', '-z'), originalStatus);
 
     await localRow.click();
     const headers = await history.getByText('Graph', { exact: true }).boundingBox();

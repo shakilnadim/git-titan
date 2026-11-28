@@ -39,7 +39,7 @@ const titan: Titan = {
   abortMerge: (path, expected, squash) => ipcRenderer.invoke('repo:abort-merge', path, expected, squash),
   pullRequestSources: (path) => ipcRenderer.invoke('repo:pull-request-sources', path),
   syncBranch: (path, action, branch, remote) => ipcRenderer.invoke('repo:sync-branch', path, action, branch, remote),
-  stashes: (path) => ipcRenderer.invoke('repo:stashes', path),
+  refresh: (path) => ipcRenderer.invoke('repo:refresh', path),
   stashMenu: (path, selector, id) => ipcRenderer.invoke('repo:stash-menu', path, selector, id),
   onRemoveStash: (listener) => {
     const handle = (_event: unknown, path: string, selector: string, id: string) => listener(path, selector, id);

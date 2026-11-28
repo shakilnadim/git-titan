@@ -2,7 +2,7 @@
 
 Git Titan is a desktop Git history browser built with Electron, React, and TypeScript. Open a local repository to browse branches, tags, and commit history, then select a commit and a changed file to see its patch.
 
-Select **Local Changes** above the graph to inspect staged, unstaged, and untracked files. Use **Stage** or **Unstage** beside a file, or use **Stage All** and **Unstage All** for the entire group. Enter a commit title and an optional description, then select **Commit**. Use **Refresh** after editing or staging files outside the app.
+Select **Local Changes** above the graph to inspect staged, unstaged, and untracked files. Use **Stage** or **Unstage** beside a file, or use **Stage All** and **Unstage All** for the entire group. Enter a commit title and an optional description, then select **Commit**. Git Titan checks the active repository for external changes every few seconds and when the window regains focus. Select **Refresh** to update Local Changes immediately.
 
 To draft a commit message, choose Codex, Claude Code, or GitHub Copilot and select **Generate message**. Git Titan uses your existing sign-in and sends the staged diff to the selected agent. On Windows, Git Titan can use the Codex desktop app installed from Microsoft Store. Agent CLIs on your PATH also work. Review or edit the generated fields before committing.
 

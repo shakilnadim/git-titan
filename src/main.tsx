@@ -1,4 +1,4 @@
-import { Activity, Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
+import { Activity, Fragment, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
 import { createRoot } from 'react-dom/client';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
 import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
@@ -143,16 +143,13 @@ function GraphCell({ row, width }: { row: GraphRow; width: number }) {
   return <canvas aria-hidden="true" ref={canvas} style={{ width, height: rowHeight }} />;
 }
 
-function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, onListChanged, controls, onError }: {
-  repo: Repository;
+function StashSection({ stashes, selected, showForm, closeForm, onSelect, controls }: {
   stashes?: StashEntry[];
   selected?: StashEntry;
   showForm: boolean;
   closeForm: () => void;
   onSelect: (entry: StashEntry) => void;
-  onListChanged: (entries: StashEntry[]) => void;
   controls: StashControls;
-  onError: (error: string) => void;
 }) {
   const [draft, setDraft] = useState('');
   const [includeUntracked, setIncludeUntracked] = useState(false);
@@ -164,12 +161,6 @@ function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, 
     section.current.open = true;
     section.current.querySelector('input')?.focus();
   }, [showForm]);
-
-  useEffect(() => {
-    let active = true;
-    window.titan.stashes(repo.path).then((value) => { if (active) onListChanged(value); }, (reason) => { if (active) onError(message(reason)); });
-    return () => { active = false; };
-  }, [repo.path, onListChanged, onError]);
 
   async function saveStash() {
     if (await run({ kind: 'save', message: draft, includeUntracked })) {
@@ -214,7 +205,7 @@ function StashSection({ repo, stashes, selected, showForm, closeForm, onSelect, 
   </details>;
 }
 
-function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setActionForm, onSelect, onSelectStash, onStashListChanged, onBranchChanged, onMergeChanged, onSuccess, stashControls, onError }: {
+function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setActionForm, onSelect, onSelectStash, onBranchChanged, onMergeChanged, onSuccess, stashControls, onError }: {
   repo: Repository;
   selected: string;
   stashes?: StashEntry[];
@@ -223,7 +214,6 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
   setActionForm: Dispatch<SetStateAction<RepositoryForm | undefined>>;
   onSelect: (id: string) => void;
   onSelectStash: (entry: StashEntry) => void;
-  onStashListChanged: (entries: StashEntry[]) => void;
   onBranchChanged: (repo: Repository, switched: boolean) => void;
   onMergeChanged: (repo: Repository | undefined, failed: boolean) => Promise<boolean>;
   onSuccess: (text: string) => void;
@@ -383,8 +373,8 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
         </button>
       </div>
     </form>}
-    <StashSection repo={repo} stashes={stashes} selected={selectedStash} showForm={actionForm?.mode === 'stash'}
-      onSelect={onSelectStash} onListChanged={onStashListChanged} controls={stashControls} onError={onError}
+    <StashSection stashes={stashes} selected={selectedStash} showForm={actionForm?.mode === 'stash'}
+      onSelect={onSelectStash} controls={stashControls}
       closeForm={() => setActionForm((current) => current?.mode === 'stash' ? undefined : current)} />
     {groups.map(({ label, kind }) => {
       const refs = repo.refs.filter((ref) => ref.kind === kind && (kind === 'tag' || ref.name.toLowerCase().includes(query)));
@@ -1028,15 +1018,6 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
 
   useEffect(() => {
     void refreshChanges(true);
-    function checkVisibleChanges() {
-      if (!document.hidden) void refreshChanges();
-    }
-    window.addEventListener('focus', checkVisibleChanges);
-    const timer = window.setInterval(checkVisibleChanges, 3_000);
-    return () => {
-      window.removeEventListener('focus', checkVisibleChanges);
-      window.clearInterval(timer);
-    };
   }, [repo.branch, repo.head, refreshChanges]);
 
   useEffect(() => {
@@ -1055,15 +1036,61 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   }, [changes, localFiles, repo.path]);
 
   const stashListChanged = useCallback((entries: StashEntry[], removed?: Pick<StashEntry, 'id' | 'selector'>) => {
-    setStashes(entries);
+    setStashes((current) => current?.length === entries.length &&
+      entries.every((entry, index) => sameStash(current[index], entry) && current[index].summary === entry.summary) ? current : entries);
     setSelected((current) => {
       if (!current || typeof current === 'string') return current;
       if (removed && current.id === removed.id && current.selector === removed.selector) return null;
-      return entries.find((entry) => sameStash(current, entry)) ?? entries.find(({ id }) => id === current.id) ?? null;
+      const match = entries.find((entry) => sameStash(current, entry)) ?? entries.find(({ id }) => id === current.id);
+      return match && sameStash(current, match) && current.summary === match.summary ? current : match ?? null;
     });
     setFile((current) => current && 'stashId' in current &&
       (current.stashId === removed?.id || !entries.some(({ id }) => id === current.stashId)) ? undefined : current);
   }, []);
+
+  const externalRepositoryChanged = useEffectEvent((next: Repository) => {
+    if (typeof selected === 'string' && (selected === repo.head || !next.commits.some(({ id }) => id === selected))) {
+      setSelected(next.head || next.commits[0]?.id || '');
+      if (selected !== next.head) setFile(undefined);
+    }
+    if (repo.branch !== next.branch || repo.head !== next.head) {
+      setFile((current) => current && 'group' in current ? undefined : current);
+    }
+  });
+
+  useEffect(() => {
+    let active = true;
+    let checking = false;
+    async function checkRepository() {
+      if (document.hidden) return;
+      void refreshChanges();
+      if (checking) return;
+      checking = true;
+      try {
+        const update = await window.titan.refresh(repo.path);
+        if (!update) return;
+        if (update.repo) {
+          externalRepositoryChanged(update.repo);
+          onRepositoryUpdate(update.repo);
+        }
+        if (active) stashListChanged(update.stashes);
+      } catch {
+        // Git can be temporarily busy during an external operation. Retry on the next check.
+      } finally {
+        checking = false;
+      }
+    }
+    void checkRepository();
+    const timer = window.setInterval(checkRepository, 3_000);
+    window.addEventListener('focus', checkRepository);
+    document.addEventListener('visibilitychange', checkRepository);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkRepository);
+      document.removeEventListener('visibilitychange', checkRepository);
+    };
+  }, [repo.path, onRepositoryUpdate, refreshChanges, stashListChanged]);
 
   useEffect(() => window.titan.onRemoveStash((path, selector, id) => {
     if (path !== repo.path || stashBusy || syncing) return;
@@ -1234,7 +1261,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
     </div>
     <div className="workspace" ref={workspace}>
       <Sidebar repo={repo} selected={commit?.id ?? ''} stashes={stashes} selectedStash={stash} actionForm={actionForm} setActionForm={setActionForm}
-        onSelect={selectRef} onSelectStash={selectStash} onStashListChanged={stashListChanged} onBranchChanged={branchChanged}
+        onSelect={selectRef} onSelectStash={selectStash} onBranchChanged={branchChanged}
         onMergeChanged={mergeChanged} onSuccess={showSuccess} onError={setSidebarError}
         stashControls={{ busy: stashBusy || Boolean(syncing), run: runStash, remove: setStashToRemove, menu: openStashMenu }} />
       <PaneDivider pane="references" />
@@ -1326,12 +1353,12 @@ function App() {
     }
   }
 
-  function updateRepository(repo: Repository) {
+  const updateRepository = useCallback((repo: Repository) => {
     setSession((current) => current && {
       ...current,
       tabs: current.tabs.map((tab) => tab.path === repo.path ? { path: repo.path, name: repo.name, repo } : tab),
     });
-  }
+  }, []);
 
   function showSyncStatus(repo: Repository, status: Omit<SyncStatus, 'branch'>) {
     setSyncStatus((current) => ({ ...current, [repo.path]: { branch: repo.branch, ...status } }));

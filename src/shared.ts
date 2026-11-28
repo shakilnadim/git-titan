@@ -86,7 +86,7 @@ export type Titan = {
   abortMerge: (repository: string, expected: string, squash?: boolean) => Promise<RepositoryUpdate>;
   pullRequestSources: (repository: string) => Promise<PullRequestSource[]>;
   syncBranch: (repository: string, action: RemoteAction, branch: string, remote?: string) => Promise<RepositoryUpdate & { error?: string }>;
-  stashes: (repository: string) => Promise<StashEntry[]>;
+  refresh: (repository: string) => Promise<{ repo?: Repository; stashes: StashEntry[] } | undefined>;
   stashMenu: (repository: string, selector: string, id: string) => Promise<void>;
   onRemoveStash: (listener: (repository: string, selector: string, id: string) => void) => () => void;
   stash: (repository: string, action: StashAction) => Promise<StashUpdate>;

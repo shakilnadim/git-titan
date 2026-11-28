@@ -4,7 +4,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, createCommit, deleteLocalBranch, deleteRemoteBranch, getConflict, getDetails, getDiff, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, mergeBranches, openRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import { abortMerge, createCommit, deleteLocalBranch, deleteRemoteBranch, getConflict, getDetails, getDiff, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, mergeBranches, openRepository, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { ChangeGroup, CommitDetails, ConflictResolution, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
@@ -14,6 +14,7 @@ let session: TabSession = { tabs: [], activePath: null };
 let restoring: Promise<void> | undefined;
 let cachedDetails: { path: string; id: string; result: Promise<CommitDetails> } | undefined;
 const mutations = new Set<string>();
+let mutationRevision = 0;
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'titan', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
@@ -46,6 +47,7 @@ async function mutate<T>(event: IpcMainInvokeEvent, path: string, operation: () 
   requireRepository(event, path);
   if (mutations.has(path)) throw new Error('Another Git operation is running for this repository.');
   mutations.add(path);
+  mutationRevision++;
   try {
     return await operation();
   } finally {
@@ -53,12 +55,17 @@ async function mutate<T>(event: IpcMainInvokeEvent, path: string, operation: () 
   }
 }
 
+function replaceRepository(repo: Repository) {
+  const { path } = repo;
+  session = { ...session, tabs: session.tabs.map((tab) => tab.path === path ? { path, name: repo.name, repo } : tab) };
+  if (cachedDetails?.path === path) cachedDetails = undefined;
+}
+
 async function reloadRepository(path: string): Promise<RepositoryUpdate> {
   try {
     const repo = await openRepository(path);
     if (repo.path !== path) throw new Error('The repository root has changed.');
-    session = { ...session, tabs: session.tabs.map((tab) => tab.path === path ? { path, name: repo.name, repo } : tab) };
-    if (cachedDetails?.path === path) cachedDetails = undefined;
+    replaceRepository(repo);
     return { repo };
   } catch (error) {
     return { refreshError: error instanceof Error ? error.message : String(error) };
@@ -311,9 +318,16 @@ app.whenReady().then(() => {
     return reloadRepository(path);
   }));
 
-  ipcMain.handle('repo:stashes', (event, path: string) => {
-    requireRepository(event, path);
-    return getStashes(path);
+  ipcMain.handle('repo:refresh', async (event, path: string) => {
+    const owner = requireWindow(event);
+    const previous = requireRepository(event, path);
+    if (mutations.has(path)) return;
+    const revision = mutationRevision;
+    const [repo, stashes] = await Promise.all([refreshRepository(previous), getStashes(path)]);
+    if (owner !== window || mutationRevision !== revision ||
+      !session.tabs.some((tab) => tab.path === path && 'repo' in tab && tab.repo === previous)) return;
+    if (repo) replaceRepository(repo);
+    return { repo, stashes };
   });
 
   ipcMain.handle('repo:stash-menu', (event, path: string, selector: string, id: string) => {

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { appendFile, chmod, lstat, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { scanConflictBlocks } from '../conflicts.js';
 import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
 import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, LocalLineStats, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
@@ -74,10 +74,13 @@ async function remoteSettings(path: string, branch: string): Promise<Pick<Reposi
   return { remotes, upstream };
 }
 
-export async function openRepository(folder: string): Promise<Repository> {
+async function repositoryRoot(folder: string) {
   const root = (await git(folder, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
   const wsl = wslLocation(folder);
-  const path = wsl ? windowsWslPath(wsl.distro, root) : root;
+  return wsl ? windowsWslPath(wsl.distro, root) : root;
+}
+
+async function repositoryState(path: string) {
   const [head, branch, refsOutput] = await Promise.all([
     git(path, ['rev-parse', '--verify', '--quiet', 'HEAD'], { onExitOne: 'empty' }),
     currentBranch(path),
@@ -92,12 +95,16 @@ export async function openRepository(folder: string): Promise<Repository> {
     refs.push({ name: parts.join('/'), id: peeled || id, kind: scope === 'heads' ? 'branch' : scope === 'remotes' ? 'remote' : 'tag' });
   }
 
+  return { head: head.trim(), branch, refs, ...await remoteSettings(path, branch) };
+}
+
+async function loadHistory(path: string, state: Awaited<ReturnType<typeof repositoryState>>): Promise<Repository> {
   // ponytail: load one bounded page. Older history can be added when browsing past it matters.
-  const [history, remote] = await Promise.all([git(path, [
+  const history = await git(path, [
     'log', '--branches', '--remotes', '--tags', '--topo-order', '--no-show-signature', '--no-notes', '--no-decorate', '--encoding=UTF-8', '-z', `--max-count=${historyLimit + 1}`,
     `--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%(trailers:key=${squashSourceTrailer},valueonly,separator=%x1f)%x00%(trailers:key=${squashSourceIdTrailer},valueonly,separator=%x1f)`,
-    ...(head ? [head.trim()] : []), '--',
-  ]), remoteSettings(path, branch)]);
+    ...(state.head ? [state.head] : []), '--',
+  ]);
   const fields = history.split('\0');
   const commits: Commit[] = [];
   for (let index = 0; index + 6 < fields.length; index += 7) {
@@ -108,7 +115,20 @@ export async function openRepository(folder: string): Promise<Repository> {
     commits.push({ id, parents: parentIds, author, date, subject, squashSource,
       squashSourceId: squashSource && objectId.test(sourceId.trim()) ? sourceId.trim() : undefined });
   }
-  return { path, name: basename(path), wslDistro: wsl?.distro, head: head.trim(), branch, commits: commits.slice(0, historyLimit), refs, ...remote, hasOlderCommits: commits.length > historyLimit };
+  return { path, name: basename(path), wslDistro: wslLocation(path)?.distro, ...state, commits: commits.slice(0, historyLimit), hasOlderCommits: commits.length > historyLimit };
+}
+
+export async function openRepository(folder: string): Promise<Repository> {
+  const path = await repositoryRoot(folder);
+  return loadHistory(path, await repositoryState(path));
+}
+
+export async function refreshRepository(repo: Repository): Promise<Repository | undefined> {
+  const { path, head, branch, refs, remotes, upstream } = repo;
+  const state = await repositoryState(path);
+  if (isDeepStrictEqual(state, { head, branch, refs, remotes, upstream })) return;
+  if (await repositoryRoot(path) !== path) throw new Error('The repository root has changed.');
+  return loadHistory(path, state);
 }
 
 async function githubRemoteSlug(folder: string, remoteUrl: string) {
