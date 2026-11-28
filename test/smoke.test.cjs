@@ -6,6 +6,17 @@ const { delimiter, join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { _electron } = require('playwright');
 
+async function dragDivider(divider, x, y) {
+  const box = await divider.boundingBox();
+  const startX = box.x + box.width / 2;
+  const startY = box.y + box.height / 2;
+  const { mouse } = divider.page();
+  await mouse.move(startX, startY);
+  await mouse.down();
+  await mouse.move(startX + x, startY + y, { steps: 4 });
+  await mouse.up();
+}
+
 test('open, edit and restore a WSL repository tab', { timeout: 60_000 }, async (t) => {
   if (process.platform !== 'win32') return t.skip('WSL is a Windows feature.');
   const wsl = (...args) => execFileSync('wsl.exe', ['--cd', '/', '--exec', ...args], {
@@ -133,20 +144,36 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     await hostedSource.waitFor();
     await page.getByText('Source link', { exact: true }).waitFor();
     assert.match(await hostedSource.getAttribute('title'), new RegExp(`Source commit ${incoming.slice(0, 7)}`));
-    async function verifyDashedLink(commitId) {
-      await page.waitForFunction((id) => {
+    async function verifyDashedLink(commitId, entersCommitLane = false) {
+      await page.waitForFunction(({ id, entersCommitLane }) => {
         const canvas = document.querySelector(`[data-commit-id="${id}"] canvas`);
         if (!canvas) return false;
-        const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+        const { width, height } = canvas;
+        const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
+        function isColor(index, red, green, blue) {
+          return data[index + 3] > 60 && Math.abs(data[index] - red) <= 2 &&
+            Math.abs(data[index + 1] - green) <= 2 && Math.abs(data[index + 2] - blue) <= 2;
+        }
+        if (entersCommitLane) {
+          const middle = Math.floor(height / 2);
+          // The dark fill locates the commit dot without assuming a branch order or display scale.
+          const nodeX = Array.from({ length: width }, (_, x) => x).filter((x) => isColor((middle * width + x) * 4, 20, 25, 30));
+          return nodeX.some((x) => {
+            for (let y = 0; y < height / 4; y++) {
+              if (isColor((y * width + x) * 4, 120, 130, 140)) return true;
+            }
+            return false;
+          });
+        }
         for (let index = 0; index < data.length; index += 4) {
-          if (data[index + 3] > 60 && Math.abs(data[index] - 120) <= 2 &&
-            Math.abs(data[index + 1] - 130) <= 2 && Math.abs(data[index + 2] - 140) <= 2) return true;
+          if (isColor(index, 120, 130, 140)) return true;
         }
         return false;
-      }, commitId);
+      }, { id: commitId, entersCommitLane });
     }
-    await verifyDashedLink(current);
-    await verifyDashedLink(incoming);
+    const lowerEndpoint = await page.locator(`[data-commit-id="${current}"], [data-commit-id="${incoming}"]`).last().getAttribute('data-commit-id');
+    await verifyDashedLink(current, lowerEndpoint === current);
+    await verifyDashedLink(incoming, lowerEndpoint === incoming);
     await page.getByRole('complementary', { name: 'Commit details' }).getByText('PR #42 from topic/hosted', { exact: true }).waitFor();
     const references = page.getByRole('complementary', { name: 'Repository references' });
     const branch = (name) => references.getByRole('button', { name, exact: true });
@@ -170,6 +197,10 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     await indicator('3 merge conflicts').click();
     await resolver.getByRole('region', { name: 'Current version' }).getByText('Current content', { exact: true }).waitFor();
     await resolver.getByRole('region', { name: 'Incoming version' }).getByText('Incoming content', { exact: true }).waitFor();
+    const comparison = resolver.getByRole('separator', { name: 'Resize conflict comparison' }).first();
+    await comparison.press('End');
+    const resizedComparison = comparison.and(page.locator('[aria-valuenow="75"]'));
+    await resizedComparison.waitFor();
     await resolver.getByRole('button', { name: 'Use incoming version' }).click();
     await indicator('2 merge conflicts').waitFor();
     assert.equal(git('show', ':both.txt'), 'Incoming content');
@@ -177,6 +208,7 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
 
     const resolvedFile = resolver.getByRole('textbox', { name: 'Resolved file' });
     await resolvedFile.waitFor();
+    await resizedComparison.waitFor();
     assert.match(await resolvedFile.inputValue(), /^<{10} HEAD/m);
     await resolver.getByText('3 conflict blocks remaining', { exact: true }).waitFor();
     const saveResolution = resolver.getByRole('button', { name: 'Save and stage resolution' });
@@ -319,9 +351,13 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
   git('update-ref', 'refs/remotes/backup/main', 'HEAD');
   git('update-ref', 'refs/remotes/origin/feature', 'HEAD~2');
+  const checkpoints = join(repo, '.git', 'refs', 'codex', 'turn-diffs', 'checkpoints');
+  mkdirSync(checkpoints, { recursive: true });
+  writeFileSync(join(checkpoints, 'missing-object'), '1'.repeat(40) + '\n');
   git('init', '-b', 'master', empty);
 
   const launch = () => _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${profile}`] });
+  const paneSizes = {};
   const app = await launch();
   try {
     assert.equal(realpathSync(await app.evaluate(({ app }) => app.getPath('userData'))), realpathSync(profile));
@@ -686,10 +722,35 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await tabs.getByRole('button', { name: 'sample repo', exact: true }).click();
     await localRow.waitFor();
     assert.equal(await localRow.getAttribute('aria-pressed'), 'true');
+    const referencesDivider = page.getByRole('separator', { name: 'Resize References' });
+    const detailsDivider = page.getByRole('separator', { name: 'Resize details' });
+    const formDivider = page.getByRole('separator', { name: 'Resize commit form' });
+    const form = page.locator('.workspace:visible .commit-form');
+    const initialWidths = [(await references.boundingBox()).width, (await form.boundingBox()).width];
+    const initialFormHeight = (await form.boundingBox()).height;
+    await dragDivider(referencesDivider, 30, 0);
+    await detailsDivider.press('ArrowLeft');
+    await dragDivider(formDivider, 0, -25);
+    paneSizes.references = (await references.boundingBox()).width;
+    paneSizes.details = (await form.boundingBox()).width;
+    paneSizes.commit = (await form.boundingBox()).height;
+    assert.ok(Math.abs(paneSizes.references - initialWidths[0] - 30) < 1);
+    assert.ok(Math.abs(paneSizes.details - initialWidths[1] - 10) < 1);
+    assert.ok(Math.abs(paneSizes.commit - initialFormHeight - 25) < 1);
+
+    const shell = page.locator('.shell');
+    await shell.evaluate((element) => { element.style.width = '780px'; });
+    assert.ok((await references.boundingBox()).width < paneSizes.references);
+    assert.ok((await form.boundingBox()).width < paneSizes.details);
+    assert.ok((await history.boundingBox()).width >= 300);
+    await shell.evaluate((element) => element.style.removeProperty('width'));
+
     await tabs.getByRole('button', { name: 'empty repo', exact: true }).click();
     await tabs.getByRole('button', { name: 'empty repo', exact: true, pressed: true }).waitFor();
+    assert.equal((await references.boundingBox()).width, paneSizes.references);
     await openFolder(nested);
     await tabs.getByRole('button', { name: 'sample repo', exact: true, pressed: true }).waitFor();
+    assert.equal((await form.boundingBox()).height, paneSizes.commit);
     assert.equal(await tabs.getByRole('button', { name: 'sample repo', exact: true }).count(), 1);
     assert.deepEqual(errors, []);
   } finally {
@@ -703,6 +764,11 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await tabs.getByRole('button', { name: 'sample repo', exact: true, pressed: true }).waitFor();
     assert.deepEqual(await tabs.locator('.tab-label').allTextContents(), ['sample repo', 'empty repo']);
     await page.getByRole('region', { name: 'Commit history' }).getByRole('button', { name: /Commit staged plan/ }).waitFor();
+    assert.equal((await page.getByRole('complementary', { name: 'Repository references' }).boundingBox()).width, paneSizes.references);
+    assert.equal((await page.getByRole('complementary', { name: 'Commit details' }).boundingBox()).width, paneSizes.details);
+    await page.getByRole('button', { name: 'Local Changes', exact: true }).click();
+    await page.getByRole('separator', { name: 'Resize commit form' }).waitFor();
+    assert.equal((await page.locator('.workspace:visible .commit-form').boundingBox()).height, paneSizes.commit);
     await tabs.getByRole('button', { name: 'Close sample repo' }).click();
     await tabs.getByRole('button', { name: 'empty repo', exact: true, pressed: true }).waitFor();
   } finally {

@@ -94,7 +94,7 @@ export async function openRepository(folder: string): Promise<Repository> {
 
   // ponytail: load one bounded page. Older history can be added when browsing past it matters.
   const [history, remote] = await Promise.all([git(path, [
-    'log', '--exclude=refs/stash', '--all', '--topo-order', '--no-show-signature', '--no-notes', '--no-decorate', '--encoding=UTF-8', '-z', `--max-count=${historyLimit + 1}`,
+    'log', '--branches', '--remotes', '--tags', '--topo-order', '--no-show-signature', '--no-notes', '--no-decorate', '--encoding=UTF-8', '-z', `--max-count=${historyLimit + 1}`,
     `--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%(trailers:key=${squashSourceTrailer},valueonly,separator=%x1f)%x00%(trailers:key=${squashSourceIdTrailer},valueonly,separator=%x1f)`,
     ...(head ? [head.trim()] : []), '--',
   ]), remoteSettings(path, branch)]);

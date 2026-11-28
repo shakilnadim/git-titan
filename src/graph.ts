@@ -1,9 +1,9 @@
 import type { Commit } from './shared';
 
 type Lane = { id: string; color: number };
-type Edge = { from: number; to: number; color: number; startsAtCommit?: boolean };
-type SourceSegment = { x: number; position: 'start' | 'middle' | 'end' };
-export type GraphRow = { lane: number; color: number; incoming: boolean; edges: Edge[]; sourceLinks: SourceSegment[] };
+export type EdgePath = { from: number; to: number; startsAtCommit?: boolean; endsAtCommit?: boolean };
+type Edge = EdgePath & { color: number };
+export type GraphRow = { lane: number; color: number; incoming: boolean; edges: Edge[]; sourceLinks: EdgePath[] };
 export const laneWidth = 17;
 export const rowHeight = 38;
 
@@ -46,28 +46,23 @@ export function layoutGraph(commits: Commit[], pullSourceId: (id: string) => str
     rows.push({ lane, color: nodeColor, incoming, edges, sourceLinks: [] });
   }
 
-  const graphWidth = Math.max(56, width * laneWidth + 16);
   const indices = new Map(commits.map(({ id }, index) => [id, index]));
   const connectedSources = new Map<string, string>();
-  const links = commits.flatMap((commit, index) => {
+  for (const [index, commit] of commits.entries()) {
     const sourceId = commit.squashSourceId ?? pullSourceId(commit.id);
-    if (!sourceId || commit.parents.includes(sourceId)) return [];
+    if (!sourceId || commit.parents.includes(sourceId)) continue;
     const sourceIndex = indices.get(sourceId);
-    if (sourceIndex === undefined || sourceIndex === index) return [];
+    if (sourceIndex === undefined || sourceIndex === index) continue;
     connectedSources.set(commit.id, sourceId);
-    return [{ first: Math.min(index, sourceIndex), last: Math.max(index, sourceIndex) }];
-  }).sort((a, b) => a.first - b.first || a.last - b.last);
 
-  const laneEnds: number[] = [];
-  for (const { first, last } of links) {
-    const free = laneEnds.findIndex((end) => end < first);
-    const track = free < 0 ? laneEnds.length : free;
-    laneEnds[track] = last;
-    const x = graphWidth + track * 11;
-    for (let index = first; index <= last; index++) {
-      rows[index].sourceLinks.push({ x, position: index === first ? 'start' : index === last ? 'end' : 'middle' });
+    const first = Math.min(index, sourceIndex);
+    const last = Math.max(index, sourceIndex);
+    const targetLane = rows[last].lane;
+    rows[first].sourceLinks.push({ from: rows[first].lane, to: targetLane, startsAtCommit: true });
+    for (let row = first + 1; row <= last; row++) {
+      rows[row].sourceLinks.push({ from: targetLane, to: targetLane, endsAtCommit: row === last });
     }
   }
 
-  return { rows, width: graphWidth + laneEnds.length * 11, connectedSources };
+  return { rows, width: Math.max(56, width * laneWidth + 16), connectedSources };
 }

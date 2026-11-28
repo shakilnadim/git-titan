@@ -1,7 +1,8 @@
-import { Activity, useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
+import { Activity, Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
 import { createRoot } from 'react-dom/client';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
-import { laneWidth, layoutGraph, rowHeight, type GraphRow } from './graph';
+import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
+import { PaneDivider, PaneLayoutProvider } from './pane-layout';
 import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, LocalLineStats, PullRequestSource, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
 import './style.css';
 
@@ -101,31 +102,17 @@ function GraphCell({ row, width }: { row: GraphRow; width: number }) {
     const x = (lane: number) => 15 + lane * laneWidth;
     const middle = rowHeight / 2;
 
-    ctx.strokeStyle = '#78828c';
-    ctx.setLineDash([3, 4]);
-    for (const link of row.sourceLinks) {
+    function strokeEdge({ from, to, startsAtCommit, endsAtCommit }: EdgePath) {
       ctx.beginPath();
-      if (link.position === 'start') {
-        ctx.moveTo(x(row.lane) + 5, middle);
-        ctx.bezierCurveTo(link.x, middle, link.x, middle + 4, link.x, rowHeight);
-      } else if (link.position === 'end') {
-        ctx.moveTo(link.x, 0);
-        ctx.bezierCurveTo(link.x, middle - 4, link.x, middle, x(row.lane) + 5, middle);
-      } else {
-        ctx.moveTo(link.x, 0);
-        ctx.lineTo(link.x, rowHeight);
-      }
+      ctx.moveTo(x(from), startsAtCommit ? middle : 0);
+      if (from === to) ctx.lineTo(x(to), endsAtCommit ? middle : rowHeight);
+      else ctx.bezierCurveTo(x(from), middle + 13, x(to), middle + 4, x(to), rowHeight);
       ctx.stroke();
     }
-    ctx.setLineDash([]);
 
     for (const edge of row.edges) {
       ctx.strokeStyle = colors[edge.color % colors.length];
-      ctx.beginPath();
-      ctx.moveTo(x(edge.from), edge.startsAtCommit ? middle : 0);
-      if (edge.from === edge.to) ctx.lineTo(x(edge.to), rowHeight);
-      else ctx.bezierCurveTo(x(edge.from), middle + 13, x(edge.to), middle + 4, x(edge.to), rowHeight);
-      ctx.stroke();
+      strokeEdge(edge);
     }
 
     ctx.strokeStyle = colors[row.color % colors.length];
@@ -135,6 +122,13 @@ function GraphCell({ row, width }: { row: GraphRow; width: number }) {
       ctx.lineTo(x(row.lane), middle);
       ctx.stroke();
     }
+
+    ctx.save();
+    ctx.strokeStyle = '#78828c';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([3, 4]);
+    for (const link of row.sourceLinks) strokeEdge(link);
+    ctx.restore();
     ctx.beginPath();
     ctx.arc(x(row.lane), middle, 4, 0, Math.PI * 2);
     ctx.fillStyle = '#14191e';
@@ -630,15 +624,18 @@ function ConflictResolver({ repo, file, onResolved, onError }: {
         : hasMarkers ? 'Conflict markers remain in the draft. Edit them below.' : 'No conflict markers in the draft'}
     </div>}
     <div className="conflict-sides">
-      {sides.map(({ kind, label, side }) => <section key={kind} className={`conflict-side ${kind}`} aria-label={`${label} version`}>
-        <header><h3>{label}</h3>
-          <button type="button" className="refresh-changes" disabled={saving} onClick={() => void resolve({ kind })}>
-            {side ? `Use ${kind} version` : `Accept ${kind} deletion`}
-          </button>
-        </header>
-        {side?.text !== undefined ? <pre>{side.text || '(Empty file)'}</pre>
-          : <p className="panel-note">{side ? `Preview unavailable · ${side.id.slice(0, 7)}` : 'Deleted on this side.'}</p>}
-      </section>)}
+      {sides.map(({ kind, label, side }) => <Fragment key={kind}>
+        {kind === 'incoming' && <PaneDivider pane="conflict" />}
+        <section className={`conflict-side ${kind}`} aria-label={`${label} version`}>
+          <header><h3>{label}</h3>
+            <button type="button" className="refresh-changes" disabled={saving} onClick={() => void resolve({ kind })}>
+              {side ? `Use ${kind} version` : `Accept ${kind} deletion`}
+            </button>
+          </header>
+          {side?.text !== undefined ? <pre>{side.text || '(Empty file)'}</pre>
+            : <p className="panel-note">{side ? `Preview unavailable · ${side.id.slice(0, 7)}` : 'Deleted on this side.'}</p>}
+        </section>
+      </Fragment>)}
     </div>
     {blocks.slice(0, blockPreviewLimit).map((block) => <section className="conflict-block" key={block.start} aria-label={`Conflict at line ${block.line}`}>
       <header><h3>Conflict at line {block.line}</h3>
@@ -651,6 +648,7 @@ function ConflictResolver({ repo, file, onResolved, onError }: {
             onClick={() => acceptBlock(block, block.current)}>Accept current</button></header>
           <pre>{block.current || '(No lines)'}</pre>
         </section>
+        <PaneDivider pane="conflict" />
         <section className="conflict-side incoming" aria-label="Incoming change">
           <header><h3>Incoming</h3><button type="button" className="refresh-changes" disabled={saving}
             onClick={() => acceptBlock(block, block.incoming)}>Accept incoming</button></header>
@@ -873,6 +871,7 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
         </section>;
       })}
     </div>}
+    {changes && <PaneDivider pane="commit" />}
     <form className="commit-form" onSubmit={(event) => { event.preventDefault(); commit(); }}>
       <div className="commit-agent-controls">
         <select aria-label="Commit message agent" value={agent} disabled={Boolean(operation)} onChange={(event) => setAgent(event.target.value as CommitAgent)}>
@@ -1173,24 +1172,30 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
         onSelect={selectRef} onSelectStash={selectStash} onStashListChanged={stashListChanged} onBranchChanged={branchChanged}
         onMergeChanged={mergeChanged} onBranchFeedback={onBranchFeedback} onError={setSidebarError}
         stashControls={{ busy: stashBusy || Boolean(syncing), run: runStash, remove: setStashToRemove, menu: openStashMenu }} />
-      <History repo={repo} stashes={stashes} selected={selected} localFiles={localFiles || mergeToAbort ? localFiles : undefined} lineStats={lineStats}
-        pullSources={pullSources} loadingSources={loadingSources} onLoadSources={() => void loadPullRequestSources(true)}
-        covered={Boolean(file)} onSelect={selectCommit} onSelectStash={selectStash} onStashMenu={openStashMenu} />
-      {file && <section className="diff" aria-label={isConflict ? 'Conflict resolver' : 'Diff viewer'}>
-        <div className="pane-heading diff-heading">
-          <span className="truncate" title={file.path}>{file.path}{fileGroup && <small className={isConflict ? 'conflict-label' : 'diff-group'}>{isConflict ? 'Conflict' : fileGroup}</small>}</span>
-          <button type="button" className="close-icon close-diff" aria-label={isConflict ? 'Close conflict resolver' : 'Close diff'}
-            title={isConflict ? 'Close conflict resolver' : 'Close diff'} autoFocus onClick={closeDiff} />
-        </div>
-        {isConflict ? <ConflictResolver key={file.path} repo={repo.path} file={file.path} onResolved={() => conflictResolved(file)} onError={setSidebarError} />
-          : <Patch key={`${diffKind}\0${file.path}`} path={repo.path} file={file} />}
-      </section>}
-      {selected === null ? <LocalInspector key={repo.path} path={repo.path} changes={changes} error={changesError} refreshChanges={refreshChanges} selectedFile={file} onSelectFile={setFile}
-        onReplaceDiff={replaceDiff} onRefresh={clearFile} onCommit={onRepositoryUpdate} onError={setSidebarError} /> :
-        stash ? <StashInspector key={stash.id} path={repo.path} stash={stash} selectedFile={file && 'stashId' in file ? file : undefined} onSelectFile={setFile} /> :
-        commit ? <Inspector key={`${repo.path}\0${commit.id}`} repo={repo} commit={commit} pullSource={pullSources.get(commit.id)} fileIndex={file && 'commitId' in file ? file.index : undefined}
-          onSelectFile={setFile} /> :
-        <aside className="inspector" aria-label="Commit details"><div className="pane-heading">Commit details</div><p className="panel-note">Select a commit to inspect its changes.</p></aside>}
+      <PaneDivider pane="references" />
+      <div className="center-pane">
+        <History repo={repo} stashes={stashes} selected={selected} localFiles={localFiles || mergeToAbort ? localFiles : undefined} lineStats={lineStats}
+          pullSources={pullSources} loadingSources={loadingSources} onLoadSources={() => void loadPullRequestSources(true)}
+          covered={Boolean(file)} onSelect={selectCommit} onSelectStash={selectStash} onStashMenu={openStashMenu} />
+        {file && <section className="diff" aria-label={isConflict ? 'Conflict resolver' : 'Diff viewer'}>
+          <div className="pane-heading diff-heading">
+            <span className="truncate" title={file.path}>{file.path}{fileGroup && <small className={isConflict ? 'conflict-label' : 'diff-group'}>{isConflict ? 'Conflict' : fileGroup}</small>}</span>
+            <button type="button" className="close-icon close-diff" aria-label={isConflict ? 'Close conflict resolver' : 'Close diff'}
+              title={isConflict ? 'Close conflict resolver' : 'Close diff'} autoFocus onClick={closeDiff} />
+          </div>
+          {isConflict ? <ConflictResolver key={file.path} repo={repo.path} file={file.path} onResolved={() => conflictResolved(file)} onError={setSidebarError} />
+            : <Patch key={`${diffKind}\0${file.path}`} path={repo.path} file={file} />}
+        </section>}
+      </div>
+      <PaneDivider pane="details" />
+      <div className="details-pane">
+        {selected === null ? <LocalInspector key={repo.path} path={repo.path} changes={changes} error={changesError} refreshChanges={refreshChanges} selectedFile={file} onSelectFile={setFile}
+          onReplaceDiff={replaceDiff} onRefresh={clearFile} onCommit={onRepositoryUpdate} onError={setSidebarError} /> :
+          stash ? <StashInspector key={stash.id} path={repo.path} stash={stash} selectedFile={file && 'stashId' in file ? file : undefined} onSelectFile={setFile} /> :
+          commit ? <Inspector key={`${repo.path}\0${commit.id}`} repo={repo} commit={commit} pullSource={pullSources.get(commit.id)} fileIndex={file && 'commitId' in file ? file.index : undefined}
+            onSelectFile={setFile} /> :
+          <aside className="inspector" aria-label="Commit details"><div className="pane-heading">Commit details</div><p className="panel-note">Select a commit to inspect its changes.</p></aside>}
+      </div>
     </div>
     {stashToRemove && <Popup heading="Remove stash?" onDismiss={() => setStashToRemove(undefined)} actions={<>
       <button className="open-button secondary" type="button" autoFocus onClick={() => setStashToRemove(undefined)}>Cancel</button>
@@ -1308,7 +1313,7 @@ function App() {
     setPublish({ path: repo.path, branch: repo.branch, remote });
   }
 
-  return <main className="shell">
+  return <PaneLayoutProvider>
     <header className="toolbar">
       <div className="brand"><BrandMark /> Git Titan</div>
       {active && <>
@@ -1366,7 +1371,7 @@ function App() {
     <footer className="statusbar">
       {repo ? <><span className="truncate" title={repo.path}>{repo.path}</span><span>{repo.branch || 'Detached HEAD'}</span><span>{repo.commits.length}{repo.hasOlderCommits ? '+' : ''} commits</span></> : <span>{active ? 'Repository unavailable' : session ? 'No repository open' : ''}</span>}
     </footer>
-  </main>;
+  </PaneLayoutProvider>;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

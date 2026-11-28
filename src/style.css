@@ -10,6 +10,7 @@
   --muted: #9aa9b5;
   --accent: #b1efaa;
   --selection: #223a30;
+  --divider-size: 6px;
   --mono: 'Cascadia Code', 'SF Mono', Consolas, 'Liberation Mono', monospace;
 }
 
@@ -69,13 +70,27 @@ code, pre { font-family: var(--mono); }
 .publish-form select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: inherit; font: inherit; }
 .error { color: #ffa6a9; overflow-wrap: anywhere; }
 
-.workspace { grid-row: 4; display: grid; grid-template: 'references center details' minmax(0, 1fr) / clamp(170px, 16vw, 238px) minmax(0, 1fr) clamp(280px, 29vw, 450px); min-height: 0; }
+.workspace {
+  grid-row: 4;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(170px, var(--drag-references, var(--references-width, clamp(170px, 16vw, 238px))))
+    var(--divider-size) minmax(300px, 1fr) var(--divider-size)
+    minmax(280px, var(--drag-details, var(--details-width, clamp(280px, 29vw, 450px))));
+  min-height: 0;
+}
+.center-pane, .details-pane { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.pane-divider { background: var(--line); cursor: col-resize; touch-action: none; }
+.pane-divider:hover, .pane-divider:focus-visible, .pane-divider[data-dragging] { background: var(--accent); outline: none; }
+.pane-divider[aria-orientation='horizontal'] { height: var(--divider-size); flex: none; cursor: row-resize; }
+.shell:has(.pane-divider[data-dragging]) { user-select: none; }
+.shell:has(.pane-divider[data-dragging]) * { cursor: col-resize; }
+.shell:has(.divider-commit[data-dragging]) * { cursor: row-resize; }
 .sidebar, .history, .inspector, .diff { min-width: 0; min-height: 0; background: var(--surface); }
-.sidebar { grid-area: references; border-right: 1px solid var(--line); overflow: auto; }
+.sidebar { overflow: auto; }
 .history, .inspector, .diff { display: flex; flex-direction: column; }
-.history, .diff { grid-area: center; }
+.history, .diff { grid-area: 1 / 1; }
 .history[inert] { visibility: hidden; }
-.inspector { grid-area: details; border-left: 1px solid var(--line); }
 .pane-heading { height: 43px; flex: none; display: flex; justify-content: space-between; align-items: center; padding: 0 15px; border-bottom: 1px solid var(--line); background: var(--panel); font-weight: 650; }
 .pane-heading code { color: var(--muted); font-size: 11px; font-weight: 400; }
 .sidebar details { padding: 7px 8px; border-bottom: 1px solid var(--line); }
@@ -174,6 +189,12 @@ div.columns > :first-child { padding-left: 12px; }
 .staging-button { flex: none; align-self: center; margin: 0 7px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--muted); font-size: 11px; }
 .staging-button:hover:not(:disabled) { color: var(--accent); background: var(--selection); }
 .commit-form { display: grid; gap: 8px; padding: 12px; margin-top: auto; border-top: 1px solid var(--line); background: var(--panel); }
+.local-inspector > .files { flex: 1; min-height: min(96px, 25%); }
+.local-inspector > .commit-form {
+  height: var(--drag-commit, var(--commit-height, auto));
+  min-height: min(140px, 40%);
+  overflow: auto;
+}
 .commit-form label { display: grid; gap: 6px; font-weight: 600; }
 .commit-agent-controls { display: flex; align-items: center; gap: 8px; }
 .commit-agent-controls select { min-width: 0; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); color: inherit; font: inherit; }
@@ -215,7 +236,11 @@ div.columns > :first-child { padding-left: 12px; }
 .conflict-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .conflict-status.unresolved { color: #ffd38b; background: #362b20; border-color: #695139; }
 .conflict-status.resolved { color: #a9e1b6; background: #1e3429; border-color: #385547; }
-.conflict-sides { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.conflict-sides {
+  display: grid;
+  grid-template-columns: calc((100% - var(--divider-size)) * var(--drag-conflict, var(--conflict-ratio, .5)))
+    var(--divider-size) minmax(0, 1fr);
+}
 .conflict-side { overflow: hidden; border: 1px solid var(--side-border); border-radius: 5px; background: var(--side-body); }
 .conflict-side.current { --side-text: #b5d4ff; --side-border: #385779; --side-heading: #22354c; --side-body: #1a2737; }
 .conflict-side.incoming { --side-text: #a9e6ce; --side-border: #386253; --side-heading: #233e35; --side-body: #1a2e28; }
