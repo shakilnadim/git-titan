@@ -237,8 +237,8 @@ div.columns > :first-child { padding-left: 12px; }
 .success-toast[data-closing='true'] { animation: toast-out 160ms ease-in both; }
 .toast-check { display: grid; place-items: center; height: 24px; border-radius: 50%; color: var(--accent); background: #304b39; font-weight: 700; }
 .success-close { width: 24px; height: 24px; pointer-events: auto; }
-@keyframes toast-in { from { opacity: 0; transform: translateX(12px); } }
-@keyframes toast-out { to { opacity: 0; transform: translateX(12px); } }
+@keyframes toast-in { from { opacity: 0; transform: translateX(-12px); } }
+@keyframes toast-out { to { opacity: 0; transform: translateX(-12px); } }
 @media (prefers-reduced-motion: reduce) {
   .success-toast, .success-toast[data-closing='true'] { animation: none; }
   .success-toast[data-closing='true'] { opacity: 0; }
