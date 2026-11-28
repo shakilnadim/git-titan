@@ -1,5 +1,6 @@
 import { Activity, Fragment, useCallback, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
 import { createRoot } from 'react-dom/client';
+import { CommandHistory } from './command-history';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
 import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
 import { PaneDivider, PaneLayoutProvider, ResizableList } from './pane-layout';
@@ -731,20 +732,22 @@ function ConflictResolver({ repo, file, onResolved, onError }: {
   </div>;
 }
 
-function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile }: {
+function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, consumeCommitSelection }: {
   repo: Repository;
   commit: Commit;
   pullSource?: PullRequestSource;
   fileIndex?: number;
   onSelectFile: SelectFile;
+  consumeCommitSelection: (id: string) => boolean;
 }) {
   const [details, setDetails] = useState<CommitDetails>();
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
-    window.titan.details(repo.path, commit.id).then((result) => { if (active) setDetails(result); }, (reason) => { if (active) setError(message(reason)); });
+    window.titan.details(repo.path, commit.id, consumeCommitSelection(commit.id))
+      .then((result) => { if (active) setDetails(result); }, (reason) => { if (active) setError(message(reason)); });
     return () => { active = false; };
-  }, [repo.path, commit.id]);
+  }, [repo.path, commit.id, consumeCommitSelection]);
 
   return <aside className="inspector" aria-label="Commit details">
     <div className="pane-heading">Commit details <code title={commit.id}>{commit.id.slice(0, 7)}</code></div>
@@ -807,7 +810,7 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
   path: string;
   changes?: LocalChanges;
   error: string;
-  refreshChanges: (force?: boolean) => Promise<LocalChanges | undefined>;
+  refreshChanges: (force?: boolean, manual?: boolean) => Promise<LocalChanges | undefined>;
   selectedFile?: FileSelection;
   onSelectFile: SelectFile;
   onReplaceDiff: (previous: FileSelection, next: FileSelection | undefined) => void;
@@ -899,7 +902,7 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
 
   return <aside className="inspector local-inspector" aria-label="Local changes">
     <div className="pane-heading">Local Changes <button className="refresh-changes" type="button" disabled={Boolean(operation)}
-      onClick={() => { onRefresh(); void refreshChanges(true); }}>Refresh</button></div>
+      onClick={() => { onRefresh(); void refreshChanges(true, true); }}>Refresh</button></div>
     {error && <p className="panel-note error" role="alert">{error}</p>}
     {!changes && !error && <p className="panel-note" role="status">Loading local changes…</p>}
     {changes && <div className="files">
@@ -970,6 +973,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   onSuccess: (path: string, text: string) => void;
 }) {
   const [selected, setSelected] = useState<HistorySelection>(() => repo.commits.find(({ id }) => id === repo.head)?.id ?? repo.commits[0]?.id ?? '');
+  const pendingCommitSelection = useRef<string | null>(null);
   const [file, setFile] = useState<FileSelection>();
   const [stashes, setStashes] = useState<StashEntry[]>();
   const [stashBusy, setStashBusy] = useState(false);
@@ -998,9 +1002,9 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   const localFiles = useMemo(() => changes ? new Set([...changes.staged, ...changes.unstaged].map(({ path }) => path)).size : 0, [changes]);
   const isConflict = Boolean(file && 'group' in file && file.group === 'unstaged' && conflicts.some((conflict) => conflict.path === file.path));
 
-  const refreshChanges = useCallback((force = false) => {
+  const refreshChanges = useCallback((force = false, manual = false) => {
     if (!force && statusRequest.current) return statusRequest.current;
-    const request: Promise<LocalChanges | undefined> = window.titan.changes(repo.path).then((value) => {
+    const request: Promise<LocalChanges | undefined> = window.titan.changes(repo.path, manual).then((value) => {
       if (statusRequest.current === request) {
         setChanges(value);
         setChangesError('');
@@ -1050,6 +1054,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
 
   const externalRepositoryChanged = useEffectEvent((next: Repository) => {
     if (typeof selected === 'string' && (selected === repo.head || !next.commits.some(({ id }) => id === selected))) {
+      pendingCommitSelection.current = null;
       setSelected(next.head || next.commits[0]?.id || '');
       if (selected !== next.head) setFile(undefined);
     }
@@ -1104,8 +1109,15 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
 
   function selectCommit(id: string | null) {
     clearFile();
+    if (id !== selected) pendingCommitSelection.current = id;
     setSelected(id);
   }
+
+  const consumeCommitSelection = useCallback((id: string) => {
+    if (pendingCommitSelection.current !== id) return false;
+    pendingCommitSelection.current = null;
+    return true;
+  }, []);
 
   function selectRef(id: string) {
     selectCommit(id);
@@ -1114,6 +1126,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
 
   function selectStash(entry: StashEntry) {
     clearFile();
+    pendingCommitSelection.current = null;
     setSelected(entry);
     workspace.current?.querySelector(`[data-stash-selector="${CSS.escape(entry.selector)}"]`)?.scrollIntoView({ block: 'nearest' });
   }
@@ -1143,7 +1156,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
   const loadPullRequestSources = useCallback(async (manual: boolean) => {
     setLoadingSources(true);
     try {
-      const sources = await window.titan.pullRequestSources(repo.path);
+      const sources = await window.titan.pullRequestSources(repo.path, manual);
       setPullSources(new Map(sources.map((source) => [source.commitId, source])));
       if (manual) showSuccess(sources.length ? `Found ${sources.length} pull request ${sources.length === 1 ? 'source' : 'sources'}.`
         : 'No matching pull request sources in the loaded history.');
@@ -1278,7 +1291,7 @@ function RepositoryWorkspace({ repo, syncing, onPull, onPush, onRepositoryUpdate
           onReplaceDiff={replaceDiff} onRefresh={clearFile} onCommit={onRepositoryUpdate} onSuccess={showSuccess} onError={setSidebarError} /> :
           stash ? <StashInspector key={stash.id} path={repo.path} stash={stash} selectedFile={file && 'stashId' in file ? file : undefined} onSelectFile={setFile} /> :
           commit ? <Inspector key={`${repo.path}\0${commit.id}`} repo={repo} commit={commit} pullSource={pullSources.get(commit.id)} fileIndex={file && 'commitId' in file ? file.index : undefined}
-            onSelectFile={setFile} /> :
+            onSelectFile={setFile} consumeCommitSelection={consumeCommitSelection} /> :
           <aside className="inspector" aria-label="Commit details"><div className="pane-heading">Commit details</div><p className="panel-note">Select a commit to inspect its changes.</p></aside>}
       </div>
     </div>
@@ -1309,6 +1322,7 @@ function RepositoryOpenButtons({ opening, onOpen, secondary }: {
 }
 
 function App() {
+  const [openCommandHistories, setOpenCommandHistories] = useState(() => new Set<string | null>());
   const [session, setSession] = useState<TabSession>();
   const [opening, setOpening] = useState<'local' | 'wsl'>();
   const [error, setError] = useState('');
@@ -1318,6 +1332,8 @@ function App() {
   const [publish, setPublish] = useState<{ path: string; branch: string; remote: string }>();
   const tabList = useRef<HTMLDivElement>(null);
   const active = session?.tabs.find((tab) => tab.path === session.activePath);
+  const commandRepository = active?.path ?? null;
+  const showCommands = openCommandHistories.has(commandRepository);
   const repo = active && 'repo' in active ? active.repo : undefined;
   const sync = repo ? syncStatus[repo.path] : undefined;
   const syncNotice = sync?.branch === repo?.branch ? sync : undefined;
@@ -1333,6 +1349,15 @@ function App() {
   useEffect(() => {
     tabList.current?.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [active?.path]);
+
+  function toggleCommandHistory() {
+    setOpenCommandHistories((current) => {
+      const next = new Set(current);
+      if (next.has(commandRepository)) next.delete(commandRepository);
+      else next.add(commandRepository);
+      return next;
+    });
+  }
 
   async function update(action: () => Promise<TabSession | null>) {
     setError('');
@@ -1451,8 +1476,13 @@ function App() {
         </> : <p role="status">Restoring repositories…</p>}
       </div>
     </section>}
-    <footer className="statusbar">
-      {repo ? <><span className="truncate" title={repo.path}>{repo.path}</span><span>{repo.branch || 'Detached HEAD'}</span><span>{repo.commits.length}{repo.hasOlderCommits ? '+' : ''} commits</span></> : <span>{active ? 'Repository unavailable' : session ? 'No repository open' : ''}</span>}
+    <footer className="app-footer">
+      <div className="statusbar">
+        <button type="button" className="command-toggle" aria-expanded={showCommands} aria-controls={showCommands ? 'command-history' : undefined}
+          onClick={toggleCommandHistory}>Command history <span aria-hidden="true">{showCommands ? '▾' : '▴'}</span></button>
+        {repo ? <><span className="truncate" title={repo.path}>{repo.path}</span><span>{repo.branch || 'Detached HEAD'}</span><span>{repo.commits.length}{repo.hasOlderCommits ? '+' : ''} commits</span></> : <span>{active ? 'Repository unavailable' : session ? 'No repository open' : ''}</span>}
+      </div>
+      {showCommands && <CommandHistory key={commandRepository ?? ''} repository={commandRepository} />}
     </footer>
     <div className="toast-area">
       {successNotices.map((notice) => <SuccessToast key={notice.id} notice={notice} hidden={notice.path !== repo?.path} onDismiss={dismissSuccess} />)}

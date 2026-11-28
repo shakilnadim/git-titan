@@ -1,7 +1,4 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-
-const exec = promisify(execFile);
+import { exec } from './commands.cjs';
 
 export function wslLocation(folder: string) {
   if (process.platform !== 'win32') return;

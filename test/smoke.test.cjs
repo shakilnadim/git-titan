@@ -17,6 +17,115 @@ async function dragDivider(divider, x, y) {
   await mouse.up();
 }
 
+test('show action commands in each repository tab’s footer history', { timeout: 30_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-commands-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const invalid = join(fixture, 'not a repository');
+  const repo = join(fixture, 'repo with spaces');
+  const otherRepo = join(fixture, 'other repo');
+  const otherFolder = join(otherRepo, 'nested folder');
+  mkdirSync(invalid);
+  mkdirSync(repo);
+  mkdirSync(otherFolder, { recursive: true });
+  execFileSync('git', ['-C', repo, 'init', '-qb', 'main']);
+  execFileSync('git', ['-C', otherRepo, 'init', '-qb', 'main']);
+  execFileSync('git', ['-C', repo, '-c', 'user.name=Titan Test', '-c', 'user.email=titan@example.test',
+    '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'Initial fixture']);
+  const note = join(repo, 'note.txt');
+  writeFileSync(note, 'One\n');
+  writeFileSync(join(otherFolder, 'other.txt'), 'Other repository\n');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, folders) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folders.shift()] });
+    }, [invalid, repo, otherFolder]);
+    const toggle = page.getByRole('button', { name: 'Command history', exact: true });
+    const history = page.getByRole('region', { name: 'Command history' });
+    const output = history.getByRole('region', { name: 'Command output' });
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: /not a git repository/i }).waitFor();
+
+    await toggle.click();
+    await output.getByText('Standard error', { exact: true }).waitFor();
+    await output.getByText(/fatal: not a git repository/i).waitFor();
+    const failed = history.getByRole('button', { name: /rev-parse.*Exit 128/ });
+    assert.ok((await history.boundingBox()).y < (await toggle.boundingBox()).y);
+    await page.keyboard.press('Tab');
+    assert.equal(await failed.evaluate((button) => button === document.activeElement), true);
+
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    await page.getByRole('button', { name: 'repo with spaces', exact: true, pressed: true }).waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    await toggle.click();
+    const successful = history.getByRole('button', { name: /repo with spaces.*rev-parse.*--show-toplevel.*Exit 0/ }).first();
+    await successful.click();
+    await output.getByText('Standard output', { exact: true }).waitFor();
+    assert.ok((await output.locator('pre').textContent()).trim().endsWith('/repo with spaces'));
+    assert.equal(await failed.count(), 0);
+
+    const localRow = page.getByRole('button', { name: 'Local Changes', exact: true });
+    await localRow.getByText('+1', { exact: true }).waitFor();
+    writeFileSync(note, 'One\nTwo\n');
+    await localRow.getByText('+2', { exact: true }).waitFor({ timeout: 10_000 });
+    const background = history.getByRole('button', { name: / --numstat | status --porcelain| stash list | show -s / });
+    assert.equal(await background.count(), 0);
+
+    await localRow.click();
+    const local = page.getByRole('complementary', { name: 'Local changes' });
+    await local.getByRole('button', { name: /note\.txt/, exact: false }).first().click();
+    await history.getByRole('button', { name: /diff .*--no-index .*note\.txt.*Exit 1/ }).waitFor();
+    await local.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await history.getByRole('button', { name: /status --porcelain.*Exit 0/ }).waitFor();
+    await local.getByRole('button', { name: 'Stage note.txt', exact: true }).click();
+    const stage = history.getByRole('button', { name: / add --all -- note\.txt.*Exit 0/ });
+    await stage.waitFor();
+    await local.getByRole('button', { name: 'Unstage note.txt', exact: true }).click();
+    const unstage = history.getByRole('button', { name: / reset --quiet -- note\.txt.*Exit 0/ });
+    await unstage.click();
+    await output.getByText('No output.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: /Initial fixture/ }).click();
+    await history.getByRole('button', { name: /show -s .*Exit 0/ }).waitFor();
+
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    await page.getByRole('button', { name: 'other repo', exact: true, pressed: true }).waitFor();
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+    await toggle.click();
+    const otherRootCheck = history.getByRole('button', { name: /other repo.*nested folder.*rev-parse.*--show-toplevel.*Exit 0/ });
+    await otherRootCheck.click();
+    await output.getByText('Standard output', { exact: true }).waitFor();
+    assert.ok((await output.locator('pre').textContent()).trim().endsWith('/other repo'));
+    assert.equal(await stage.count(), 0);
+    assert.equal(await unstage.count(), 0);
+    assert.equal(await successful.count(), 0);
+
+    await localRow.click();
+    await local.getByRole('button', { name: 'Stage All', exact: true }).click();
+    const bulkStage = history.getByRole('button', { name: / add --all .*Exit 0/ });
+    await bulkStage.waitFor();
+    await local.getByRole('button', { name: 'Unstage All', exact: true }).click();
+    const bulkUnstage = history.getByRole('button', { name: / reset --quiet --pathspec-from-file=-.*Exit 0/ });
+    await bulkUnstage.waitFor();
+    await toggle.click();
+    await history.waitFor({ state: 'hidden' });
+
+    await page.getByRole('button', { name: 'repo with spaces', exact: true }).click();
+    await stage.waitFor();
+    await unstage.waitFor();
+    assert.equal(await otherRootCheck.count(), 0);
+    assert.equal(await bulkUnstage.count(), 0);
+    await toggle.click();
+    await history.waitFor({ state: 'hidden' });
+    await toggle.click();
+    await stage.waitFor();
+    await unstage.waitFor();
+  } finally {
+    await app.close();
+  }
+});
+
 test('open, edit and restore a WSL repository tab', { timeout: 60_000 }, async (t) => {
   if (process.platform !== 'win32') return t.skip('WSL is a Windows feature.');
   const wsl = (...args) => execFileSync('wsl.exe', ['--cd', '/', '--exec', ...args], {

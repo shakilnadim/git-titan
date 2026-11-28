@@ -56,15 +56,30 @@ export type CommitDetails = {
   files: ChangedFile[];
 };
 
+export type CommandEntry = {
+  id: number;
+  repository: string | null;
+  executable: string;
+  args: string[];
+  cwd?: string;
+  startedAt: number;
+  status?: number | string;
+};
+
+export type CommandOutput = { stdout: string; stderr: string };
+
 export type Titan = {
   supportsWsl: boolean;
+  commandHistory: (repository: string | null) => Promise<CommandEntry[]>;
+  commandOutput: (repository: string | null, id: number) => Promise<CommandOutput | undefined>;
+  onCommand: (listener: (entry: CommandEntry) => void) => () => void;
   session: () => Promise<TabSession>;
   open: (wsl?: boolean) => Promise<TabSession | null>;
   activate: (path: string) => Promise<TabSession>;
   close: (path: string) => Promise<TabSession>;
-  details: (repository: string, id: string) => Promise<CommitDetails>;
+  details: (repository: string, id: string, manual?: boolean) => Promise<CommitDetails>;
   diff: (repository: string, id: string, fileIndex: number, wholeFile?: boolean) => Promise<string>;
-  changes: (repository: string) => Promise<LocalChanges>;
+  changes: (repository: string, manual?: boolean) => Promise<LocalChanges>;
   localLineStats: (repository: string) => Promise<LocalLineStats>;
   conflict: (repository: string, path: string) => Promise<ConflictDetails>;
   resolveConflict: (repository: string, path: string, version: string, resolution: ConflictResolution) => Promise<void>;
@@ -84,7 +99,7 @@ export type Titan = {
   renameBranch: (repository: string, branch: string, newName: string) => Promise<RepositoryUpdate>;
   mergeBranches: (repository: string, source: string, destination: string, expectedBranch: string, squash?: boolean) => Promise<RepositoryUpdate & { error?: string }>;
   abortMerge: (repository: string, expected: string, squash?: boolean) => Promise<RepositoryUpdate>;
-  pullRequestSources: (repository: string) => Promise<PullRequestSource[]>;
+  pullRequestSources: (repository: string, manual?: boolean) => Promise<PullRequestSource[]>;
   syncBranch: (repository: string, action: RemoteAction, branch: string, remote?: string) => Promise<RepositoryUpdate & { error?: string }>;
   refresh: (repository: string) => Promise<{ repo?: Repository; stashes: StashEntry[] } | undefined>;
   stashMenu: (repository: string, selector: string, id: string) => Promise<void>;

@@ -1,12 +1,11 @@
-import { execFile } from 'node:child_process';
 import { appendFile, chmod, lstat, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { isDeepStrictEqual } from 'node:util';
 import { scanConflictBlocks } from '../conflicts.js';
+import { exec } from './commands.cjs';
 import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
 import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, LocalChanges, LocalLineStats, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
 
-const exec = promisify(execFile);
 const historyLimit = 300;
 const squashSourceTrailer = 'Git-Titan-Squash-Source';
 const squashSourceIdTrailer = 'Git-Titan-Squash-Source-Commit';

@@ -3,6 +3,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
+import { commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
 import { abortMerge, createCommit, deleteLocalBranch, deleteRemoteBranch, getConflict, getDetails, getDiff, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, mergeBranches, openRepository, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { ChangeGroup, CommitDetails, ConflictResolution, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
@@ -49,7 +50,7 @@ async function mutate<T>(event: IpcMainInvokeEvent, path: string, operation: () 
   mutations.add(path);
   mutationRevision++;
   try {
-    return await operation();
+    return await withCommandHistory(path, operation);
   } finally {
     mutations.delete(path);
   }
@@ -133,23 +134,38 @@ app.whenReady().then(() => {
     return net.fetch(pathToFileURL(join(dist, url.pathname.slice(1))).href);
   });
 
+  observeCommands((entry) => {
+    if (window && !window.webContents.isDestroyed()) window.webContents.send('commands:updated', entry);
+  });
+  ipcMain.handle('commands:history', (event, path: string | null) => {
+    requireWindow(event);
+    if (path === null || session.tabs.some((tab) => tab.path === path)) return commandHistory(path);
+    return [];
+  });
+  ipcMain.handle('commands:output', (event, path: string | null, id: number) => {
+    requireWindow(event);
+    if (path === null || session.tabs.some((tab) => tab.path === path)) return commandOutput(path, id);
+  });
+
   ipcMain.handle('repo:session', async (event) => {
     requireWindow(event);
-    await (restoring ??= restoreSession());
+    await (restoring ??= withCommandHistory(false, restoreSession));
     return session;
   });
 
   ipcMain.handle('repo:open', async (event, wsl = false) => {
     const owner = requireWindow(event);
     if (typeof wsl !== 'boolean' || (wsl && process.platform !== 'win32')) throw new Error('WSL projects are available on Windows.');
-    const defaultPath = wsl ? await defaultWslFolder() : undefined;
-    if (owner.isDestroyed()) return null;
-    const result = await dialog.showOpenDialog(owner, {
-      title: wsl ? 'Open WSL repository' : 'Open Git repository', defaultPath, properties: ['openDirectory'],
+    const opened = await recordRepositoryOpen(async () => {
+      const defaultPath = wsl ? await defaultWslFolder() : undefined;
+      if (owner.isDestroyed()) return null;
+      const result = await dialog.showOpenDialog(owner, {
+        title: wsl ? 'Open WSL repository' : 'Open Git repository', defaultPath, properties: ['openDirectory'],
+      });
+      if (result.canceled || !result.filePaths[0]) return null;
+      return openRepository(result.filePaths[0]);
     });
-    if (result.canceled || !result.filePaths[0]) return null;
-    const opened = await openRepository(result.filePaths[0]);
-    if (window !== owner) return null;
+    if (!opened || window !== owner) return null;
     const tab = { path: opened.path, name: opened.name, repo: opened };
     const tabs = session.tabs.some(({ path }) => path === opened.path)
       ? session.tabs.map((entry) => entry.path === opened.path ? tab : entry)
@@ -174,35 +190,36 @@ app.whenReady().then(() => {
     return saveSession({ tabs, activePath });
   });
 
-  ipcMain.handle('repo:details', (event, path: string, id: string) => {
+  ipcMain.handle('repo:details', (event, path: string, id: string, manual?: boolean) => {
     const commit = requireCommit(event, path, id);
-    const result = getDetails(path, commit);
+    const result = withCommandHistory(manual === true && path, () => getDetails(path, commit));
     cachedDetails = { path, id, result };
     return result;
   });
 
   ipcMain.handle('repo:diff', async (event, path: string, id: string, index: number, wholeFile?: boolean) => {
     const commit = requireCommit(event, path, id);
-    const cached = cachedDetails?.path === path && cachedDetails?.id === id ? cachedDetails.result : getDetails(path, commit);
+    const cached = cachedDetails?.path === path && cachedDetails?.id === id
+      ? cachedDetails.result : withCommandHistory(path, () => getDetails(path, commit));
     const { files } = await cached;
     const file = Number.isInteger(index) ? files[index] : undefined;
     if (!file) throw new Error('The file is outside the selected commit.');
-    return getDiff(path, commit, file, wholeFile);
+    return withCommandHistory(path, () => getDiff(path, commit, file, wholeFile));
   });
 
-  ipcMain.handle('repo:changes', (event, path: string) => {
+  ipcMain.handle('repo:changes', (event, path: string, manual?: boolean) => {
     requireRepository(event, path);
-    return getLocalChanges(path);
+    return withCommandHistory(manual === true && path, () => getLocalChanges(path));
   });
 
   ipcMain.handle('repo:local-line-stats', (event, path: string) => {
     requireRepository(event, path);
-    return getLocalLineStats(path);
+    return withCommandHistory(false, () => getLocalLineStats(path));
   });
 
   ipcMain.handle('repo:conflict', (event, path: string, file: string) => {
     requireRepository(event, path);
-    return getConflict(path, file);
+    return withCommandHistory(path, () => getConflict(path, file));
   });
   ipcMain.handle('repo:resolve-conflict', (event, path: string, file: string, version: string, resolution: ConflictResolution) =>
     mutate(event, path, () => resolveConflict(path, file, version, resolution)));
@@ -210,7 +227,7 @@ app.whenReady().then(() => {
   ipcMain.handle('repo:local-diff', (event, path: string, group: ChangeGroup, filePath: string, wholeFile?: boolean) => {
     requireRepository(event, path);
     if (group !== 'staged' && group !== 'unstaged') throw new Error('Invalid local change group.');
-    return getLocalDiff(path, group, filePath, wholeFile);
+    return withCommandHistory(path, () => getLocalDiff(path, group, filePath, wholeFile));
   });
 
   ipcMain.handle('repo:set-staged', (event, path: string, group: ChangeGroup, filePath: string) => mutate(event, path, () => {
@@ -229,7 +246,7 @@ app.whenReady().then(() => {
   ipcMain.handle('repo:generate-commit-message', (event, path: string, agent: unknown) => {
     requireRepository(event, path);
     if (!isCommitAgent(agent)) throw new Error('Choose a supported commit message agent.');
-    return generateCommitMessage(path, agent);
+    return withCommandHistory(path, () => generateCommitMessage(path, agent));
   });
 
   ipcMain.handle('repo:switch-branch', (event, path: string, branch: string, create: boolean) => mutate(event, path, async () => {
@@ -274,7 +291,7 @@ app.whenReady().then(() => {
 
   ipcMain.handle('repo:remote-branch-target', (event, path: string, branch: string) => {
     if (!hasBranch(requireRepository(event, path), branch, 'remote')) throw new Error('This remote branch is no longer in the repository list.');
-    return getRemoteBranchTarget(path, branch);
+    return withCommandHistory(path, () => getRemoteBranchTarget(path, branch));
   });
 
   ipcMain.handle('repo:delete-remote-branch', (event, path: string, target: RemoteBranchTarget) => mutate(event, path, async () => {
@@ -296,7 +313,10 @@ app.whenReady().then(() => {
     return { ...await reloadRepository(path), error };
   }));
 
-  ipcMain.handle('repo:pull-request-sources', (event, path: string) => getPullRequestSources(requireRepository(event, path)));
+  ipcMain.handle('repo:pull-request-sources', (event, path: string, manual?: boolean) => {
+    const repo = requireRepository(event, path);
+    return withCommandHistory(manual === true && path, () => getPullRequestSources(repo));
+  });
 
   ipcMain.handle('repo:merge-branches', (event, path: string, source: string, destination: string, expectedBranch: string, squash = false) => mutate(event, path, async () => {
     const repo = requireRepository(event, path);
@@ -323,7 +343,7 @@ app.whenReady().then(() => {
     const previous = requireRepository(event, path);
     if (mutations.has(path)) return;
     const revision = mutationRevision;
-    const [repo, stashes] = await Promise.all([refreshRepository(previous), getStashes(path)]);
+    const [repo, stashes] = await withCommandHistory(false, () => Promise.all([refreshRepository(previous), getStashes(path)]));
     if (owner !== window || mutationRevision !== revision ||
       !session.tabs.some((tab) => tab.path === path && 'repo' in tab && tab.repo === previous)) return;
     if (repo) replaceRepository(repo);
@@ -340,13 +360,13 @@ app.whenReady().then(() => {
 
   ipcMain.handle('repo:stash-details', (event, path: string, id: string) => {
     requireRepository(event, path);
-    return getStashDetails(path, id);
+    return withCommandHistory(path, () => getStashDetails(path, id));
   });
 
   ipcMain.handle('repo:stash-diff', (event, path: string, id: string, group: StashGroup, index: number, wholeFile?: boolean) => {
     requireRepository(event, path);
     if (group !== 'staged' && group !== 'unstaged' && group !== 'untracked') throw new Error('Invalid stash change group.');
-    return getStashDiff(path, id, group, index, wholeFile);
+    return withCommandHistory(path, () => getStashDiff(path, id, group, index, wholeFile));
   });
 
   ipcMain.handle('repo:stash', (event, path: string, action: StashAction) => mutate(event, path, () => {

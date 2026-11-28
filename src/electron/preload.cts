@@ -1,15 +1,22 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { Titan } from '../shared.js';
+import type { CommandEntry, Titan } from '../shared.js';
 
 const titan: Titan = {
   supportsWsl: process.platform === 'win32',
+  commandHistory: (path) => ipcRenderer.invoke('commands:history', path),
+  commandOutput: (path, id) => ipcRenderer.invoke('commands:output', path, id),
+  onCommand: (listener) => {
+    const receive = (_event: Electron.IpcRendererEvent, entry: CommandEntry) => listener(entry);
+    ipcRenderer.on('commands:updated', receive);
+    return () => ipcRenderer.removeListener('commands:updated', receive);
+  },
   session: () => ipcRenderer.invoke('repo:session'),
   open: (wsl) => ipcRenderer.invoke('repo:open', wsl),
   activate: (path) => ipcRenderer.invoke('repo:activate', path),
   close: (path) => ipcRenderer.invoke('repo:close', path),
-  details: (path, id) => ipcRenderer.invoke('repo:details', path, id),
+  details: (path, id, manual) => ipcRenderer.invoke('repo:details', path, id, manual),
   diff: (path, id, fileIndex, wholeFile) => ipcRenderer.invoke('repo:diff', path, id, fileIndex, wholeFile),
-  changes: (path) => ipcRenderer.invoke('repo:changes', path),
+  changes: (path, manual) => ipcRenderer.invoke('repo:changes', path, manual),
   localLineStats: (path) => ipcRenderer.invoke('repo:local-line-stats', path),
   conflict: (path, file) => ipcRenderer.invoke('repo:conflict', path, file),
   resolveConflict: (path, file, version, resolution) => ipcRenderer.invoke('repo:resolve-conflict', path, file, version, resolution),
@@ -37,7 +44,7 @@ const titan: Titan = {
   renameBranch: (path, branch, newName) => ipcRenderer.invoke('repo:rename-branch', path, branch, newName),
   mergeBranches: (path, source, destination, expectedBranch, squash) => ipcRenderer.invoke('repo:merge-branches', path, source, destination, expectedBranch, squash),
   abortMerge: (path, expected, squash) => ipcRenderer.invoke('repo:abort-merge', path, expected, squash),
-  pullRequestSources: (path) => ipcRenderer.invoke('repo:pull-request-sources', path),
+  pullRequestSources: (path, manual) => ipcRenderer.invoke('repo:pull-request-sources', path, manual),
   syncBranch: (path, action, branch, remote) => ipcRenderer.invoke('repo:sync-branch', path, action, branch, remote),
   refresh: (path) => ipcRenderer.invoke('repo:refresh', path),
   stashMenu: (path, selector, id) => ipcRenderer.invoke('repo:stash-menu', path, selector, id),

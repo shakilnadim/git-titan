@@ -1,12 +1,10 @@
-import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
-import { promisify } from 'node:util';
 import type { CommitAgent, CommitDraft } from '../shared.js';
+import { exec } from './commands.cjs';
 import { stagedPatch } from './git.cjs';
 
-const exec = promisify(execFile);
 const agents: Record<CommitAgent, { label: string; args: string[] }> = {
   codex: {
     label: 'Codex',
