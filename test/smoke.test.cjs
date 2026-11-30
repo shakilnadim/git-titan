@@ -210,6 +210,14 @@ test('show action commands in each repository tab’s footer history', { timeout
     assert.equal(await clear.evaluate((button) => button === document.activeElement), true);
     await page.keyboard.press('Tab');
     assert.equal(await failed.evaluate((button) => button === document.activeElement), true);
+    const resize = page.getByRole('separator', { name: 'Resize command history' });
+    const initialHeight = (await history.boundingBox()).height;
+    await dragDivider(resize, 0, -55);
+    await page.waitForFunction((height) => document.getElementById('command-history')?.getBoundingClientRect().height > height, initialHeight);
+    const grownHeight = (await history.boundingBox()).height;
+    await resize.press('ArrowDown');
+    await page.waitForFunction((height) => document.getElementById('command-history')?.getBoundingClientRect().height < height, grownHeight);
+    const savedHeight = (await history.boundingBox()).height;
 
     await page.getByRole('button', { name: 'Open repository', exact: true }).click();
     await page.getByRole('button', { name: 'repo with spaces', exact: true, pressed: true }).waitFor();
@@ -217,6 +225,7 @@ test('show action commands in each repository tab’s footer history', { timeout
     await toggle.click();
     const successful = history.getByRole('button', { name: /repo with spaces.*rev-parse.*--show-toplevel.*Exit 0/ }).first();
     await successful.click();
+    assert.equal((await history.boundingBox()).height, savedHeight);
     await output.getByText('Standard output', { exact: true }).waitFor();
     assert.ok((await output.locator('pre').textContent()).trim().endsWith('/repo with spaces'));
     assert.equal(await failed.count(), 0);

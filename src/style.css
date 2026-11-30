@@ -409,7 +409,7 @@ button.reference[data-merge-target] { background: var(--selection); box-shadow: 
 .statusbar > .truncate { margin-right: auto; }
 .command-toggle { align-self: stretch; display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: -8px; padding: 0 8px; border: 0; background: transparent; color: var(--accent); font-weight: 650; }
 .command-toggle:hover, .command-toggle[aria-expanded='true'] { background: var(--selection); }
-.command-history { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto minmax(0, 1fr); height: min(34vh, 340px); border-top: 1px solid var(--line); background: var(--surface); }
+.command-history { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto minmax(0, 1fr); flex: none; height: var(--drag-command-history, var(--command-history-height, min(34vh, 340px))); max-height: 60vh; background: var(--surface); }
 .command-history-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; padding: 4px 12px; border-bottom: 1px solid var(--line); }
 .command-history > .panel-note { grid-column: 1 / -1; }
 .command-history:has(> .panel-note + .command-list) { grid-template-rows: auto auto minmax(0, 1fr); }

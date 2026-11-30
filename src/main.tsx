@@ -1687,7 +1687,10 @@ function App() {
           onClick={toggleCommandHistory}>Command history <span aria-hidden="true">{showCommands ? '▾' : '▴'}</span></button>
         {repo ? <><span className="truncate" title={repo.path}>{repo.path}</span><span>{repo.branch || 'Detached HEAD'}</span><span>{repo.commits.length}{repo.hasOlderCommits ? '+' : ''} commits</span></> : <span>{active ? 'Repository unavailable' : session ? 'No repository open' : ''}</span>}
       </div>
-      {showCommands && <CommandHistory key={commandRepository ?? ''} repository={commandRepository} />}
+      {showCommands && <>
+        <CommandHistory key={commandRepository ?? ''} repository={commandRepository} />
+        <PaneDivider pane="command-history" />
+      </>}
     </footer>
     <div className="toast-area">
       {successNotices.map((notice) => <SuccessToast key={notice.id} notice={notice} hidden={notice.path !== repo?.path} onDismiss={dismissSuccess} />)}

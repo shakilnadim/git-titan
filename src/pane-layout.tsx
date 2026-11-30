@@ -15,6 +15,7 @@ const split = {
   'file-history': { label: 'Resize file history', min: 230, otherMin: 300, trailing: false, horizontal: false },
   details: { label: 'Resize details', min: 280, otherMin: 300, trailing: true, horizontal: false },
   commit: { label: 'Resize commit form', min: 140, otherMin: 96, trailing: true, horizontal: true },
+  'command-history': { label: 'Resize command history', min: 120, otherMin: 0, trailing: true, horizontal: true },
   conflict: { label: 'Resize conflict comparison', min: 0.25, otherMin: 0.25, trailing: false, horizontal: false },
 };
 type ListPane = keyof typeof listPanes;
@@ -74,6 +75,7 @@ export function PaneLayoutProvider({ children }: { children: ReactNode }) {
     '--file-history-width': sizes['file-history'] && `${sizes['file-history']}px`,
     '--details-width': sizes.details && `${sizes.details}px`,
     '--commit-height': sizes.commit && `${sizes.commit}px`,
+    '--command-history-height': sizes['command-history'] && `${sizes['command-history']}px`,
     '--conflict-ratio': sizes.conflict,
   } as CSSProperties;
 
@@ -286,6 +288,7 @@ export function PaneDivider({ pane }: { pane: Pane }) {
   const drag = useRef<{ pointer: number; position: number; size: number; total: number; next: number }>(null);
   const [percentage, setPercentage] = useState(50);
   const list = isListPane(pane);
+  const commandHistory = pane === 'command-history';
   const { label, min, otherMin, trailing, horizontal } = list
     ? { label: listPanes[pane].label, min: listHeight.min, otherMin: 0, trailing: false, horizontal: true }
     : split[pane];
@@ -298,19 +301,25 @@ export function PaneDivider({ pane }: { pane: Pane }) {
     if (list) return;
     const handle = divider.current!;
     const before = handle.previousElementSibling!;
-    const after = handle.nextElementSibling!;
+    const after = commandHistory ? before : handle.nextElementSibling!;
     const observer = new ResizeObserver(() => {
+      if (commandHistory) {
+        const { size, total } = measureCommandHistory(handle);
+        setPercentage(Math.round(100 * size / total));
+        return;
+      }
       const first = before.getBoundingClientRect()[dimension];
       const second = after.getBoundingClientRect()[dimension];
       if (first + second > 0) setPercentage(Math.round(100 * (trailing ? second : first) / (first + second)));
     });
     observer.observe(before);
-    observer.observe(after);
+    if (after !== before) observer.observe(after);
     return () => observer.disconnect();
-  }, [dimension, trailing, list]);
+  }, [dimension, trailing, list, commandHistory]);
 
   function measure(handle: HTMLDivElement) {
     if (heightLimit !== undefined) return { size: heightLimit, total: listHeight.max };
+    if (commandHistory) return measureCommandHistory(handle);
     const before = handle.previousElementSibling!.getBoundingClientRect()[dimension];
     const after = handle.nextElementSibling!.getBoundingClientRect()[dimension];
     return { size: trailing ? after : before, total: before + after };
@@ -327,6 +336,7 @@ export function PaneDivider({ pane }: { pane: Pane }) {
 
   return <div ref={divider} className={`pane-divider divider-${pane}`} role="separator" tabIndex={0}
     aria-label={label} aria-orientation={horizontal ? 'horizontal' : 'vertical'} aria-valuenow={heightLimit ?? percentage}
+    aria-controls={commandHistory ? 'command-history' : undefined}
     aria-valuemin={list ? min : undefined} aria-valuemax={list ? listHeight.max : undefined}
     aria-valuetext={list ? `${heightLimit} pixels maximum` : undefined}
     title={list ? `${label} (${heightLimit} px maximum)` : undefined}
@@ -368,4 +378,10 @@ export function PaneDivider({ pane }: { pane: Pane }) {
       const next = key === 'Home' ? 0 : key === 'End' ? total : size + (key === increase ? 10 : -10) * direction;
       save(pane, constrain(next, total));
     }} />;
+}
+
+function measureCommandHistory(handle: HTMLDivElement) {
+  // The footer renders its children in reverse order, placing the handle above the panel.
+  const panel = handle.previousElementSibling!;
+  return { size: panel.getBoundingClientRect().height, total: parseFloat(getComputedStyle(panel).maxHeight) };
 }
