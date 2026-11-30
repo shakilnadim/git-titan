@@ -35,14 +35,16 @@ function Output({ repository, id, status }: Pick<CommandEntry, 'repository' | 'i
 export function CommandHistory({ repository }: { repository: string | null }) {
   const [entries, setEntries] = useState(() => new Map<number, CommandEntry>());
   const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState('');
+  const [clearing, setClearing] = useState(false);
   const [selectedId, setSelectedId] = useState<number>();
   const list = useRef<HTMLUListElement>(null);
+  const clearedBefore = useRef(0);
 
   useEffect(() => {
     let active = true;
     const unsubscribe = window.titan.onCommand((entry) => {
-      if (entry.repository !== repository) return;
+      if (entry.repository !== repository || entry.id < clearedBefore.current) return;
       setEntries((current) => new Map(current).set(entry.id, entry));
     });
     window.titan.commandHistory(repository).then((history) => {
@@ -57,13 +59,28 @@ export function CommandHistory({ repository }: { repository: string | null }) {
       });
       setLoaded(true);
     }, () => {
-      if (active) setError(true);
+      if (active) setError('Could not load command history.');
     });
     return () => {
       active = false;
       unsubscribe();
     };
   }, [repository]);
+
+  async function clearHistory() {
+    setClearing(true);
+    setError('');
+    try {
+      const firstRemainingId = await window.titan.clearCommandHistory(repository);
+      clearedBefore.current = firstRemainingId;
+      setEntries((current) => new Map([...current].filter(([id]) => id >= firstRemainingId)));
+      setSelectedId(undefined);
+    } catch {
+      setError('Could not clear command history.');
+    } finally {
+      setClearing(false);
+    }
+  }
 
   const newestFirst = [...entries.values()].sort((a, b) => b.id - a.id);
   const newestId = newestFirst[0]?.id;
@@ -73,7 +90,11 @@ export function CommandHistory({ repository }: { repository: string | null }) {
 
   const selected = (selectedId === undefined ? undefined : entries.get(selectedId)) ?? newestFirst[0];
   return <section className="command-history" id="command-history" aria-label="Command history">
-    {error && <p className="panel-note error" role="alert">Could not load command history.</p>}
+    <div className="command-history-actions">
+      <button type="button" className="refresh-changes" disabled={!loaded || clearing || !entries.size}
+        onClick={() => void clearHistory()}>Clear history</button>
+    </div>
+    {error && <p className="panel-note error" role="alert">{error}</p>}
     {selected ? <>
       <ul className="command-list" aria-label="Commands" ref={list}>
         {newestFirst.map((entry) => <li key={entry.id}>
@@ -92,6 +113,6 @@ export function CommandHistory({ repository }: { repository: string | null }) {
         {selected.cwd && <p className="command-cwd">{selected.cwd}</p>}
         <Output repository={repository} id={selected.id} status={selected.status} />
       </section>
-    </> : !error && <p className="panel-note" role="status">{loaded ? 'No commands have run yet.' : 'Loading command history…'}</p>}
+    </> : !error && <p className="panel-note" role="status">{loaded ? 'No commands to show.' : 'Loading command history…'}</p>}
   </section>;
 }

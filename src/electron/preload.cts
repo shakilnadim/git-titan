@@ -4,6 +4,7 @@ import type { CommandEntry, Titan } from '../shared.js';
 const titan: Titan = {
   supportsWsl: process.platform === 'win32',
   commandHistory: (path) => ipcRenderer.invoke('commands:history', path),
+  clearCommandHistory: (path) => ipcRenderer.invoke('commands:clear', path),
   commandOutput: (path, id) => ipcRenderer.invoke('commands:output', path, id),
   onCommand: (listener) => {
     const receive = (_event: Electron.IpcRendererEvent, entry: CommandEntry) => listener(entry);
@@ -32,7 +33,7 @@ const titan: Titan = {
   localLineStats: (path) => ipcRenderer.invoke('repo:local-line-stats', path),
   conflict: (path, file) => ipcRenderer.invoke('repo:conflict', path, file),
   resolveConflict: (path, file, version, resolution) => ipcRenderer.invoke('repo:resolve-conflict', path, file, version, resolution),
-  localDiff: (path, group, file, wholeFile) => ipcRenderer.invoke('repo:local-diff', path, group, file, wholeFile),
+  localDiff: (path, group, file, wholeFile, automatic) => ipcRenderer.invoke('repo:local-diff', path, group, file, wholeFile, automatic),
   setStaged: (path, group, file) => ipcRenderer.invoke('repo:set-staged', path, group, file),
   stageAll: (path) => ipcRenderer.invoke('repo:stage-all', path),
   unstageAll: (path) => ipcRenderer.invoke('repo:unstage-all', path),

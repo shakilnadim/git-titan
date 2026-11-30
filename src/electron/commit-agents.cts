@@ -1,5 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import type { CommitAgent, CommitDraft } from '../shared.js';
 import { exec } from './commands.cjs';
@@ -65,6 +65,15 @@ async function runAgent(agent: CommitAgent, prompt: string, cwd: string) {
   const { label, args } = agents[agent];
   const windows = process.platform === 'win32';
   const inheritedEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+  if (process.platform === 'darwin') {
+    // Finder launches with a system PATH that omits user and Homebrew installs.
+    const directories = [inheritedEnv.PATH, join(homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
+    if (agent === 'codex') {
+      const bundled = 'ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS';
+      directories.push(join('/Applications', bundled), join(homedir(), 'Applications', bundled));
+    }
+    inheritedEnv.PATH = directories.filter(Boolean).join(delimiter);
+  }
   const { env, executable } = agent === 'codex' && windows
     ? await windowsCodexLauncher(inheritedEnv, cwd) : { env: inheritedEnv, executable: undefined };
   // Windows npm launchers need cmd.exe. Its arguments are fixed and the staged data goes through stdin.

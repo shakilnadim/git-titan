@@ -9,6 +9,7 @@ import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, Conf
 import './style.css';
 
 const colors = ['#96d8a2', '#87b8f5', '#d4a4fa', '#efb479', '#70cecb', '#ec91a8'];
+const repositoryRefreshInterval = 3_000;
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const statusLabels: Record<string, string> = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', '?': 'Untracked', U: 'Unmerged' };
@@ -599,8 +600,8 @@ function FileDiff({ path, file, conflict, onClose }: {
   const [wholeFile, setWholeFile] = useState(false);
   const group = 'stashId' in file ? file.stashGroup : 'group' in file ? file.group : undefined;
   const closeLabel = conflict ? 'Close conflict resolver' : 'Close diff';
-  const loadPatch = useCallback(() => 'stashId' in file ? window.titan.stashDiff(path, file.stashId, file.stashGroup, file.index, wholeFile)
-    : 'group' in file ? window.titan.localDiff(path, file.group, file.path, wholeFile) : window.titan.diff(path, file.commitId, file.index, wholeFile),
+  const loadPatch = useCallback((automatic?: boolean) => 'stashId' in file ? window.titan.stashDiff(path, file.stashId, file.stashGroup, file.index, wholeFile)
+    : 'group' in file ? window.titan.localDiff(path, file.group, file.path, wholeFile, automatic) : window.titan.diff(path, file.commitId, file.index, wholeFile),
   [path, file, wholeFile]);
   return <section className="diff" aria-label={conflict ? 'Conflict resolver' : 'Diff viewer'}>
     <div className="pane-heading diff-heading">
@@ -610,30 +611,62 @@ function FileDiff({ path, file, conflict, onClose }: {
       </button>}
       <button type="button" className="close-icon close-diff" aria-label={closeLabel} title={closeLabel} autoFocus onClick={onClose} />
     </div>
-    {conflict ?? <Patch key={String(wholeFile)} load={loadPatch} wholeFile={wholeFile} />}
+    {conflict ?? <Patch key={String(wholeFile)} load={loadPatch} wholeFile={wholeFile} live={'group' in file} />}
   </section>;
 }
 
 function ImageVersion({ label, source }: { label: string; source: string }) {
-  const [failed, setFailed] = useState(false);
+  const [failedSource, setFailedSource] = useState<string>();
   return <figure>
     <figcaption>{label}</figcaption>
-    {failed ? <p className="panel-note">Image preview unavailable.</p>
-      : <img src={source} alt={`${label} image`} onError={() => setFailed(true)} />}
+    {failedSource === source ? <p className="panel-note">Image preview unavailable.</p>
+      : <img src={source} alt={`${label} image`} onError={() => setFailedSource(source)} />}
   </figure>;
 }
 
-function Patch({ load, wholeFile }: { load: () => Promise<FileDiff>; wholeFile: boolean }) {
+function Patch({ load, wholeFile, live = false }: { load: (automatic?: boolean) => Promise<FileDiff>; wholeFile: boolean; live?: boolean }) {
   const [patch, setPatch] = useState<FileDiff>();
   const [error, setError] = useState('');
   const [lineLimit, setLineLimit] = useState(5_000);
   useEffect(() => {
     let active = true;
+    let loading = false;
     setPatch(undefined);
     setError('');
-    load().then((value) => { if (active) setPatch(value); }, (reason) => { if (active) setError(message(reason)); });
-    return () => { active = false; };
-  }, [load]);
+
+    async function refresh(automatic = false) {
+      if (loading) return;
+      loading = true;
+      try {
+        const value = await load(automatic);
+        if (active) {
+          setPatch((current) => typeof current === 'object' && typeof value === 'object' &&
+            current.before === value.before && current.after === value.after ? current : value);
+          setError('');
+        }
+      } catch (reason) {
+        if (active) setError(message(reason));
+      } finally {
+        loading = false;
+      }
+    }
+
+    void refresh();
+    if (!live) return () => { active = false; };
+
+    function refreshVisible() {
+      if (!document.hidden) void refresh(true);
+    }
+    const timer = window.setInterval(refreshVisible, repositoryRefreshInterval);
+    window.addEventListener('focus', refreshVisible);
+    document.addEventListener('visibilitychange', refreshVisible);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshVisible);
+      document.removeEventListener('visibilitychange', refreshVisible);
+    };
+  }, [load, live]);
 
   if (error) return <p className="panel-note error" role="alert">{error}</p>;
   if (!patch) return <p className="panel-note">{patch === undefined ? 'Loading diff…' : 'No patch to display.'}</p>;
@@ -1128,6 +1161,11 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
       if (statusRequest.current === request) {
         setChanges(value);
         setChangesError('');
+        // Explicit staging and conflict actions manage their own diff selection.
+        if (!force) setFile((current) => current && 'group' in current &&
+          !value[current.group].some(({ path }) => path === current.path) &&
+          !value[current.group === 'staged' ? 'unstaged' : 'staged'].some(({ path }) => path === current.path)
+          ? undefined : current);
       }
       return value;
     }, (reason) => {
@@ -1206,7 +1244,7 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
       }
     }
     void checkRepository();
-    const timer = window.setInterval(checkRepository, 3_000);
+    const timer = window.setInterval(checkRepository, repositoryRefreshInterval);
     window.addEventListener('focus', checkRepository);
     document.addEventListener('visibilitychange', checkRepository);
     return () => {

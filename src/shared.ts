@@ -74,6 +74,7 @@ export type CommandOutput = { stdout: string; stderr: string };
 export type Titan = {
   supportsWsl: boolean;
   commandHistory: (repository: string | null) => Promise<CommandEntry[]>;
+  clearCommandHistory: (repository: string | null) => Promise<number>;
   commandOutput: (repository: string | null, id: number) => Promise<CommandOutput | undefined>;
   onCommand: (listener: (entry: CommandEntry) => void) => () => void;
   session: () => Promise<TabSession>;
@@ -94,7 +95,7 @@ export type Titan = {
   localLineStats: (repository: string) => Promise<LocalLineStats>;
   conflict: (repository: string, path: string) => Promise<ConflictDetails>;
   resolveConflict: (repository: string, path: string, version: string, resolution: ConflictResolution) => Promise<void>;
-  localDiff: (repository: string, group: ChangeGroup, path: string, wholeFile?: boolean) => Promise<FileDiff>;
+  localDiff: (repository: string, group: ChangeGroup, path: string, wholeFile?: boolean, automatic?: boolean) => Promise<FileDiff>;
   setStaged: (repository: string, group: ChangeGroup, path: string) => Promise<void>;
   stageAll: (repository: string) => Promise<void>;
   unstageAll: (repository: string) => Promise<void>;

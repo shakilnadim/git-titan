@@ -4,7 +4,7 @@ Git Titan is a desktop Git history browser built with Electron, React, and TypeS
 
 Select **Local Changes** above the graph to inspect staged, unstaged, and untracked files. Use **Stage** or **Unstage** beside a file, or use **Stage All** and **Unstage All** for the entire group. Enter a commit title and an optional description, then select **Commit**. Git Titan checks the active repository for external changes every few seconds and when the window regains focus. Select **Refresh** to update Local Changes immediately.
 
-To draft a commit message, choose Codex, Claude Code, or GitHub Copilot and select **Generate message**. Git Titan uses your existing sign-in and sends the staged diff to the selected agent. On Windows, Git Titan can use the Codex desktop app installed from Microsoft Store. Agent CLIs on your PATH also work. Review or edit the generated fields before committing.
+To draft a commit message, choose Codex, Claude Code, or GitHub Copilot and select **Generate message**. Git Titan uses your existing sign-in and sends the staged diff to the selected agent. It finds agent CLIs on your PATH and checks common install locations on macOS, including the Codex CLI bundled with ChatGPT. On Windows, it can use the Codex desktop app installed from Microsoft Store. Review or edit the generated fields before committing.
 
 Use **Open repository** to add a tab. Git Titan remembers the open tabs, their order, and the active tab when you restart it.
 
@@ -28,17 +28,28 @@ Use **Stash** to save staged and unstaged changes temporarily. Add a message or 
 
 ## Run locally
 
-Install Bun 1.4.5 and make sure Git is on your PATH. From this directory, run:
+Install Node.js 22.13 or later and make sure Git is on your PATH. From this directory, run:
 
 ```sh
-bun install --frozen-lockfile
-bun run start
+npm ci
+npm start
 ```
 
-Bun installs dependencies, builds the app, and runs the tests. Electron supplies its own embedded Node.js runtime for the desktop app, so a separate Node.js installation is unnecessary.
+`npm start` builds and launches the app in Electron.
 
 The app opens any local working tree, including a subfolder inside one. This milestone shows up to 300 commits. Merge commits are compared with their first parent.
 
+## Build a macOS DMG
+
+On macOS, run:
+
+```sh
+npm ci
+npm run make:mac
+```
+
+Electron Forge writes the DMG under `out/make/dmg/` for your Mac’s architecture. Open it and drag **Git Titan** into **Applications**. This build uses local ad hoc signing. For public distribution, configure Developer ID signing and Apple notarization.
+
 ## Verify
 
-`bun run test` builds the app and launches Electron against temporary Git repositories. On a headless Linux runner, use `xvfb-run --auto-servernum bun run test`. The CI workflow is configured for Windows, Ubuntu 24.04, and macOS.
+`npm test` builds the app and launches Electron against temporary Git repositories. On headless Linux, use `xvfb-run --auto-servernum npm test`.

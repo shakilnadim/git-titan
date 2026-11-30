@@ -3,7 +3,7 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
-import { commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
+import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
 import { abortMerge, createCommit, deleteLocalBranch, deleteRemoteBranch, findCommitsByMessage, findCommitsBySha, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { ChangeGroup, Commit, CommitDetails, ConflictResolution, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
@@ -160,6 +160,11 @@ app.whenReady().then(() => {
     requireWindow(event);
     if (path === null || session.tabs.some((tab) => tab.path === path)) return commandOutput(path, id);
   });
+  ipcMain.handle('commands:clear', (event, path: string | null) => {
+    requireWindow(event);
+    if (path !== null && !session.tabs.some((tab) => tab.path === path)) throw new Error('Repository tab is closed.');
+    return clearCommandHistory(path);
+  });
 
   ipcMain.handle('repo:session', async (event) => {
     requireWindow(event);
@@ -289,10 +294,10 @@ app.whenReady().then(() => {
   ipcMain.handle('repo:resolve-conflict', (event, path: string, file: string, version: string, resolution: ConflictResolution) =>
     mutate(event, path, () => resolveConflict(path, file, version, resolution)));
 
-  ipcMain.handle('repo:local-diff', (event, path: string, group: ChangeGroup, filePath: string, wholeFile?: boolean) => {
+  ipcMain.handle('repo:local-diff', (event, path: string, group: ChangeGroup, filePath: string, wholeFile?: boolean, automatic?: boolean) => {
     requireRepository(event, path);
     if (group !== 'staged' && group !== 'unstaged') throw new Error('Invalid local change group.');
-    return withCommandHistory(path, () => getLocalDiff(path, group, filePath, wholeFile));
+    return withCommandHistory(automatic === true ? false : path, () => getLocalDiff(path, group, filePath, wholeFile));
   });
 
   ipcMain.handle('repo:set-staged', (event, path: string, group: ChangeGroup, filePath: string) => mutate(event, path, () => {

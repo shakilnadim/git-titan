@@ -9,6 +9,7 @@ const commandScope = new AsyncLocalStorage<CommandScope | undefined>();
 // ponytail: keep the command history in memory for the current app session.
 const history = new Map<string | null, Map<number, CommandEntry>>();
 const outputs = new Map<number, CommandOutput>();
+const clearedBefore = new Map<string | null, number>();
 let nextId = 0;
 let onCommand: (entry: CommandEntry) => void = () => {};
 
@@ -24,7 +25,18 @@ export function commandOutput(repository: string | null, id: number) {
   if (history.get(repository)?.has(id)) return outputs.get(id);
 }
 
+export function clearCommandHistory(repository: string | null) {
+  for (const id of history.get(repository)?.keys() ?? []) outputs.delete(id);
+  history.delete(repository);
+  clearedBefore.set(repository, nextId);
+  return nextId;
+}
+
 function publish(entry: CommandEntry) {
+  if (entry.id < (clearedBefore.get(entry.repository) ?? 0)) {
+    outputs.delete(entry.id);
+    return;
+  }
   const entries = history.get(entry.repository) ?? new Map<number, CommandEntry>();
   entries.set(entry.id, entry);
   history.set(entry.repository, entries);

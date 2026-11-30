@@ -204,7 +204,10 @@ test('show action commands in each repository tab’s footer history', { timeout
     await output.getByText('Standard error', { exact: true }).waitFor();
     await output.getByText(/fatal: not a git repository/i).waitFor();
     const failed = history.getByRole('button', { name: /rev-parse.*Exit 128/ });
+    const clear = history.getByRole('button', { name: 'Clear history', exact: true });
     assert.ok((await history.boundingBox()).y < (await toggle.boundingBox()).y);
+    await page.keyboard.press('Tab');
+    assert.equal(await clear.evaluate((button) => button === document.activeElement), true);
     await page.keyboard.press('Tab');
     assert.equal(await failed.evaluate((button) => button === document.activeElement), true);
 
@@ -271,6 +274,10 @@ test('show action commands in each repository tab’s footer history', { timeout
     await local.getByRole('button', { name: 'Unstage All', exact: true }).click();
     const bulkUnstage = history.getByRole('button', { name: / reset --quiet --pathspec-from-file=-.*Exit 0/ });
     await bulkUnstage.waitFor();
+    await clear.click();
+    await history.getByText('No commands to show.', { exact: true }).waitFor();
+    assert.equal(await output.count(), 0);
+    assert.equal(await clear.isDisabled(), true);
     await toggle.click();
     await history.waitFor({ state: 'hidden' });
 
@@ -284,6 +291,13 @@ test('show action commands in each repository tab’s footer history', { timeout
     await toggle.click();
     await stage.waitFor();
     await unstage.waitFor();
+
+    await page.getByRole('button', { name: 'other repo', exact: true }).click();
+    await toggle.click();
+    await history.getByText('No commands to show.', { exact: true }).waitFor();
+    await local.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await history.getByRole('button', { name: /status --porcelain.*Exit 0/ }).waitFor();
+    assert.equal(await bulkUnstage.count(), 0);
   } finally {
     await app.close();
   }
@@ -1546,10 +1560,10 @@ test('generate editable commit messages with each installed CLI command', { time
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const repo = join(fixture, 'repo');
   const profile = join(fixture, 'profile');
-  const shims = join(fixture, 'bin');
+  const shims = process.platform === 'darwin' ? join(fixture, '.local', 'bin') : join(fixture, 'bin');
   const runner = join(fixture, 'agent.cjs');
   mkdirSync(profile);
-  mkdirSync(shims);
+  mkdirSync(shims, { recursive: true });
   execFileSync('git', ['init', '-qb', 'main', repo]);
   const modified = join(repo, 'feature.txt');
   writeFileSync(modified, 'STAGED_EDIT @example\n');
@@ -1588,13 +1602,17 @@ if (agent === 'codex') {
 `);
   for (const name of ['codex', 'claude', 'copilot']) {
     if (process.platform === 'win32') {
-      writeFileSync(join(shims, `${name}.cmd`), `@"%TITAN_TEST_BUN%" "%TITAN_TEST_AGENT_SCRIPT%" ${name} %*\r\n`);
+      writeFileSync(join(shims, `${name}.cmd`), `@"%TITAN_TEST_NODE%" "%TITAN_TEST_AGENT_SCRIPT%" ${name} %*\r\n`);
     } else {
-      writeFileSync(join(shims, name), `#!/bin/sh\nexec "$TITAN_TEST_BUN" "$TITAN_TEST_AGENT_SCRIPT" ${name} "$@"\n`, { mode: 0o700 });
+      writeFileSync(join(shims, name), `#!/bin/sh\nexec "$TITAN_TEST_NODE" "$TITAN_TEST_AGENT_SCRIPT" ${name} "$@"\n`, { mode: 0o700 });
     }
   }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^path$/i.test(key)));
   env.PATH = [shims, process.env.PATH].join(delimiter);
+  if (process.platform === 'darwin') {
+    env.HOME = fixture;
+    env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+  }
   if (process.platform === 'win32') {
     const olderCodex = join(fixture, 'older codex');
     mkdirSync(olderCodex);
@@ -1605,7 +1623,7 @@ if (agent === 'codex') {
     ].join('\r\n'));
     env.PATH = [olderCodex, env.PATH].join(delimiter);
   }
-  env.TITAN_TEST_BUN = process.execPath;
+  env.TITAN_TEST_NODE = process.execPath;
   env.TITAN_TEST_AGENT_SCRIPT = runner;
   env.TITAN_TEST_AGENT_FAILURE = join(fixture, 'agent-failure');
   const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${profile}`], env });
@@ -1634,6 +1652,46 @@ if (agent === 'codex') {
     await popup.getByRole('button', { name: 'Close' }).click();
     assert.equal(await title.inputValue(), 'My edited commit title');
     assert.equal(status(), before);
+  } finally {
+    await app.close();
+  }
+});
+
+test('refresh open local diffs after edits and close them when a file becomes ignored', { timeout: 25_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-ignore-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  execFileSync('git', ['init', '-qb', 'main', repo]);
+  writeFileSync(join(repo, 'scratch.local'), 'Untracked content\n');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    const local = page.getByRole('complementary', { name: 'Local changes' });
+    const file = local.getByRole('button', { name: /scratch\.local/ }).and(local.locator('button.file'));
+    await file.click();
+    const diff = page.getByRole('region', { name: 'Diff viewer' });
+    await diff.getByText('+Untracked content', { exact: true }).waitFor();
+
+    const commandCount = () => page.evaluate(async () => {
+      const { activePath } = await window.titan.session();
+      return (await window.titan.commandHistory(activePath)).length;
+    });
+    const initialCommandCount = await commandCount();
+    writeFileSync(join(repo, 'scratch.local'), 'Edited content\n');
+    await diff.getByText('+Edited content', { exact: true }).waitFor({ timeout: 7_000 });
+    assert.equal(await diff.getByText('+Untracked content', { exact: true }).count(), 0);
+    assert.equal(await commandCount(), initialCommandCount);
+
+    writeFileSync(join(repo, '.gitignore'), 'scratch.local\n');
+    await file.waitFor({ state: 'hidden', timeout: 7_000 });
+    await diff.waitFor({ state: 'hidden', timeout: 1_000 });
+    writeFileSync(join(repo, '.gitignore'), '');
+    await file.waitFor({ state: 'visible', timeout: 7_000 });
   } finally {
     await app.close();
   }
