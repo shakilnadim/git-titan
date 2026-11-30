@@ -32,7 +32,11 @@ export type Repository = {
 export type ChangedFile = { status: string; path: string; previousPath?: string };
 export type FileHistoryEntry = { commit: Commit; file: ChangedFile };
 export type ChangeGroup = 'staged' | 'unstaged';
-export type LocalChanges = Record<ChangeGroup, ChangedFile[]> & { mergeHead?: string; squashSource?: string };
+export type CommitOperation = 'revert' | 'cherry-pick';
+export type PendingCommitOperation = { operation: CommitOperation; id: string };
+export type CommitOperationAction = { kind: 'start'; operation: CommitOperation; id: string; branch: string; head: string; mainline?: number }
+  | { kind: 'continue' | 'abort'; pending: PendingCommitOperation };
+export type LocalChanges = Record<ChangeGroup, ChangedFile[]> & { mergeHead?: string; squashSource?: string; commitOperation?: PendingCommitOperation };
 export type LocalLineStats = { added: number; removed: number };
 export type PullRequestSource = { commitId: string; sourceCommitId?: string; branch: string; number: number; repository: string };
 export type ConflictSide = { id: string; text?: string };
@@ -83,6 +87,9 @@ export type Titan = {
   close: (path: string) => Promise<TabSession>;
   details: (repository: string, id: string, manual?: boolean) => Promise<CommitDetails>;
   copyCommitSha: (repository: string, id: string) => Promise<void>;
+  commitMenu: (repository: string, id: string) => Promise<void>;
+  onCommitOperation: (listener: (repository: string, id: string, operation: CommitOperation) => void) => () => void;
+  commitOperation: (repository: string, action: CommitOperationAction) => Promise<RepositoryUpdate & { error?: string }>;
   findCommitsBySha: (repository: string, query: string) => Promise<Commit[]>;
   findCommitsByMessage: (repository: string, query: string) => Promise<Commit[]>;
   trackedFiles: (repository: string) => Promise<string[]>;

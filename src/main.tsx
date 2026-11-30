@@ -5,7 +5,7 @@ import { scanConflictBlocks, type ConflictBlock } from './conflicts';
 import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
 import { HistoryColumns, PaneDivider, PaneLayoutProvider, ResizableList } from './pane-layout';
 import { RepositorySearch } from './repository-search';
-import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PullRequestSource, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
+import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, CommitOperation, CommitOperationAction, ConflictDetails, ConflictResolution, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
 import './style.css';
 
 const colors = ['#96d8a2', '#87b8f5', '#d4a4fa', '#efb479', '#70cecb', '#ec91a8'];
@@ -13,6 +13,7 @@ const repositoryRefreshInterval = 3_000;
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
 const longDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const statusLabels: Record<string, string> = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', '?': 'Untracked', U: 'Unmerged' };
+const commitOperationLabels: Record<CommitOperation, string> = { revert: 'Revert', 'cherry-pick': 'Cherry-pick' };
 
 type StashFileSelection = { path: string; stashId: string; stashGroup: StashGroup; index: number };
 type FileSelection = ({ path: string } & ({ commitId: string; index: number } | { group: ChangeGroup })) | StashFileSelection;
@@ -75,7 +76,7 @@ function Popup({ heading, children, actions, onDismiss, alert = false }: {
   return <dialog ref={dialog} className="error-popup" role={alert ? 'alertdialog' : undefined} aria-labelledby={title} aria-describedby={description}
     onCancel={(event) => { event.preventDefault(); onDismiss(); }}>
     <h2 id={title}>{heading}</h2>
-    <p id={description}>{children}</p>
+    <div id={description} className="popup-body">{children}</div>
     <footer>{actions}</footer>
   </dialog>;
 }
@@ -486,7 +487,7 @@ function Sidebar({ repo, selected, stashes, selectedStash, actionForm, setAction
   </aside>;
 }
 
-function History({ repo, stashes, selected, localFiles, lineStats, covered, pullSources, loadingSources, onLoadSources, onSelect, onSelectStash, onStashMenu }: {
+function History({ repo, stashes, selected, localFiles, lineStats, covered, pullSources, loadingSources, onLoadSources, onSelect, onCommitMenu, onSelectStash, onStashMenu }: {
   repo: Repository;
   stashes?: StashEntry[];
   selected: HistorySelection;
@@ -497,6 +498,7 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
   loadingSources: boolean;
   onLoadSources: () => void;
   onSelect: (id: string | null) => void;
+  onCommitMenu: (event: MouseEvent, id: string) => void;
   onSelectStash: (entry: StashEntry) => void;
   onStashMenu: (event: MouseEvent, entry: StashEntry) => void;
 }) {
@@ -561,7 +563,7 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
           const source = commit.squashSource ? `Squashed from ${commit.squashSource}` : pullSource ? `From ${pullSource.branch}` : undefined;
           const sourceId = graph.connectedSources.get(commit.id);
           return <button type="button" key={commit.id} data-commit-id={commit.id} className="commit-row columns"
-            aria-pressed={selected === commit.id} onClick={() => onSelect(commit.id)}>
+            aria-pressed={selected === commit.id} onClick={() => onSelect(commit.id)} onContextMenu={(event) => onCommitMenu(event, commit.id)}>
             <span className="history-cell"><GraphCell row={graph.rows[index]} width={graph.width} /></span>
             <span className="history-cell"><span className="commit-summary">
               {labels.slice(0, 2).map((badge) => {
@@ -866,13 +868,14 @@ function ConflictResolver({ repo, file, onResolved, onError }: {
   </div>;
 }
 
-function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, onFileMenu, consumeCommitSelection, onSuccess, onError }: {
+function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, onFileMenu, onCommitMenu, consumeCommitSelection, onSuccess, onError }: {
   repo: Repository;
   commit: Commit;
   pullSource?: PullRequestSource;
   fileIndex?: number;
   onSelectFile: SelectFile;
   onFileMenu: OpenFileMenu;
+  onCommitMenu: (event: MouseEvent, id: string) => void;
   consumeCommitSelection: (id: string) => boolean;
   onSuccess: (text: string) => void;
   onError: (error: string) => void;
@@ -888,11 +891,15 @@ function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, onFileMe
 
   return <aside className="inspector" aria-label="Commit details">
     <div className="pane-heading">Commit details
-      <button type="button" className="refresh-changes" aria-label="Copy commit SHA" title={`Copy ${commit.id}`}
-        onClick={() => void window.titan.copyCommitSha(repo.path, commit.id)
-          .then(() => onSuccess('Commit SHA copied.'), (reason) => onError(message(reason)))}>
-        <code>{commit.id.slice(0, 7)}</code>
-      </button>
+      <div className="commit-actions">
+        <button type="button" className="refresh-changes" aria-label="Copy commit SHA" title={`Copy ${commit.id}`}
+          onClick={() => void window.titan.copyCommitSha(repo.path, commit.id)
+            .then(() => onSuccess('Commit SHA copied.'), (reason) => onError(message(reason)))}>
+          <code>{commit.id.slice(0, 7)}</code>
+        </button>
+        <button type="button" className="refresh-changes" aria-label="Commit actions" aria-haspopup="menu"
+          onClick={(event) => onCommitMenu(event, commit.id)}>Actions</button>
+      </div>
     </div>
     <div className="commit-info">
       <h2>{commit.subject || '(no subject)'}</h2>
@@ -974,8 +981,8 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
   const groups = [{ group: 'staged', label: 'Staged files' }, { group: 'unstaged', label: 'Unstaged files' }] as const;
   const conflicts = changes?.unstaged.filter(({ status }) => status === 'U') ?? [];
   const hasConflicts = conflicts.length > 0;
-  const canGenerate = Boolean(changes?.staged.length && !hasConflicts && !operation);
-  const canCommit = Boolean((changes?.staged.length || changes?.mergeHead) && !hasConflicts && !operation && title.trim());
+  const canGenerate = Boolean(changes?.staged.length && !changes.commitOperation && !hasConflicts && !operation);
+  const canCommit = Boolean((changes?.staged.length || changes?.mergeHead) && !changes.commitOperation && !hasConflicts && !operation && title.trim());
 
   async function run(kind: NonNullable<typeof operation>, action: () => Promise<void>, afterUpdate?: (updated: LocalChanges) => void) {
     setOperation(kind);
@@ -1091,7 +1098,12 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
       })}
     </div>}
     {changes && <PaneDivider pane="commit" />}
-    <form className="commit-form" onSubmit={(event) => { event.preventDefault(); commit(); }}>
+    {changes?.commitOperation ? <div className="commit-form">
+      <p className="commit-feedback">{commitOperationLabels[changes.commitOperation.operation]} in progress. {hasConflicts
+        ? 'Resolve the conflicted files before continuing.'
+        : `Use Continue ${changes.commitOperation.operation} in the toolbar when the resolution is staged.`}</p>
+      {actionError && <p className="commit-feedback error" role="alert">{actionError}</p>}
+    </div> : <form className="commit-form" onSubmit={(event) => { event.preventDefault(); commit(); }}>
       <div className="commit-agent-controls">
         <select aria-label="Commit message agent" value={agent} disabled={Boolean(operation)} onChange={(event) => setAgent(event.target.value as CommitAgent)}>
           <option value="codex">Codex</option>
@@ -1109,8 +1121,30 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
       {actionError && <p className="commit-feedback error" role="alert">{actionError}</p>}
       <button className="commit-button" type="submit" disabled={!canCommit}>{operation === 'commit' ? 'Committing…'
         : changes?.squashSource ? 'Commit squash' : changes?.mergeHead ? 'Commit merge' : 'Commit'}</button>
-    </form>
+    </form>}
   </aside>;
+}
+
+function CommitOperationDialog({ commit, branch, head, operation, onConfirm, onDismiss }: {
+  commit: Commit; branch: string; head: string; operation: CommitOperation; onConfirm: (action: CommitOperationAction) => void; onDismiss: () => void;
+}) {
+  const [mainline, setMainline] = useState(1);
+  const merge = commit.parents.length > 1;
+  const label = commitOperationLabels[operation];
+  return <Popup heading={`${label} commit?`} onDismiss={onDismiss} actions={<>
+    <button className="open-button secondary" type="button" autoFocus onClick={onDismiss}>Cancel</button>
+    <button className="open-button" type="button" onClick={() => onConfirm({
+      kind: 'start', id: commit.id, branch, head, operation, mainline: merge ? mainline : undefined,
+    })}>{label}</button>
+  </>}>
+    {label} <strong>{commit.subject || '(no subject)'}</strong> (<code>{commit.id.slice(0, 7)}</code>) on{' '}
+    <strong>{branch || `detached HEAD at ${head.slice(0, 7)}`}</strong>?
+    {merge && <label className="commit-mainline">Mainline parent
+      <select value={mainline} onChange={(event) => setMainline(Number(event.target.value))}>
+        {commit.parents.map((id, index) => <option key={index} value={index + 1}>Parent {index + 1} · {id.slice(0, 7)}</option>)}
+      </select>
+    </label>}
+  </Popup>;
 }
 
 function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull, onPush, onRepositoryUpdate, onSuccess }: {
@@ -1137,6 +1171,9 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
   const [sidebarError, setSidebarError] = useState('');
   const [actionForm, setActionForm] = useState<RepositoryForm>();
   const [pendingAbort, setPendingAbort] = useState<PendingAbort>();
+  const [commitToApply, setCommitToApply] = useState<{ commit: Commit; operation: CommitOperation; branch: string; head: string }>();
+  const [commitToAbort, setCommitToAbort] = useState<PendingCommitOperation>();
+  const [applyingCommit, setApplyingCommit] = useState(false);
   const [pullSources, setPullSources] = useState<ReadonlyMap<string, PullRequestSource>>(() => new Map());
   const [loadingSources, setLoadingSources] = useState(false);
   const attemptedSourceLookup = useRef(false);
@@ -1152,6 +1189,7 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
   const conflicts = changes?.unstaged.filter(({ status }) => status === 'U') ?? [];
   const mergeToAbort = changes?.mergeHead ? { expected: changes.mergeHead, squash: false }
     : changes?.squashSource ? { expected: changes.squashSource, squash: true } : undefined;
+  const pendingCommitOperation = changes?.commitOperation;
   const localFiles = useMemo(() => changes ? new Set([...changes.staged, ...changes.unstaged].map(({ path }) => path)).size : 0, [changes]);
   const isConflict = Boolean(file && 'group' in file && file.group === 'unstaged' && conflicts.some((conflict) => conflict.path === file.path));
 
@@ -1261,6 +1299,12 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
     if (entry) setStashToRemove(entry);
   }), [repo.path, stashBusy, stashes, syncing]);
 
+  useEffect(() => window.titan.onCommitOperation((path, id, operation) => {
+    if (path !== repo.path || applyingCommit || syncing) return;
+    const target = repo.commits.find((entry) => entry.id === id) ?? (searchCommit?.id === id ? searchCommit : undefined);
+    if (target) setCommitToApply({ commit: target, operation, branch: repo.branch, head: repo.head });
+  }), [repo, searchCommit, applyingCommit, syncing]);
+
   useEffect(() => {
     let request = 0;
     const unsubscribe = window.titan.onFileHistory((repository, path, start) => {
@@ -1311,6 +1355,12 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
   function openFileMenu(event: MouseEvent, path: string, start?: string) {
     event.preventDefault();
     void window.titan.fileMenu(repo.path, path, start).catch((reason) => setSidebarError(message(reason)));
+  }
+
+  function openCommitMenu(event: MouseEvent, id: string) {
+    event.preventDefault();
+    if (applyingCommit || syncing) return;
+    void window.titan.commitMenu(repo.path, id).catch((reason) => setSidebarError(message(reason)));
   }
 
   function selectStash(entry: StashEntry) {
@@ -1382,6 +1432,35 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
     }
   }
 
+  async function runCommitOperation(action: CommitOperationAction) {
+    setCommitToApply(undefined);
+    setCommitToAbort(undefined);
+    setApplyingCommit(true);
+    const operation = action.kind === 'start' ? action.operation : action.pending.operation;
+    const label = commitOperationLabels[operation];
+    try {
+      const result = await window.titan.commitOperation(repo.path, action);
+      if ('repo' in result) branchChanged(result.repo, !result.error || result.repo.head !== repo.head || result.repo.branch !== repo.branch);
+      const updated = await refreshChanges(true);
+      const pending = updated?.commitOperation?.operation === operation &&
+        (action.kind !== 'start' || updated.commitOperation.id === action.id);
+      const hasConflicts = pending && updated?.unstaged.some(({ status }) => status === 'U');
+      if (pending) selectCommit(null);
+      const feedback = action.kind === 'abort' ? `${label} aborted.`
+        : operation === 'revert' ? 'Commit reverted.' : 'Commit cherry-picked.';
+      const error = action.kind !== 'abort' && hasConflicts
+        ? `${label} has conflicts. Resolve the files in Local Changes to continue.` : result.error;
+      if ('refreshError' in result) setSidebarError(`${error ?? feedback}\nCould not refresh the commit history.\n${result.refreshError}`);
+      else if (error) setSidebarError(error);
+      else showSuccess(feedback);
+    } catch (reason) {
+      setSidebarError(message(reason));
+      await refreshChanges(true);
+    } finally {
+      setApplyingCommit(false);
+    }
+  }
+
   async function conflictResolved(previous: FileSelection) {
     const updated = await refreshChanges(true);
     if (!updated) return;
@@ -1449,17 +1528,24 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
         onClick={() => setActionForm((current) => current?.mode === 'create' ? undefined : { mode: 'create', name: '' })}>
         <ActionIcon name="branch" />New branch
       </button>
-      {(conflicts.length > 0 || mergeToAbort) && <button type="button" className={`conflict-indicator${conflicts.length ? ' unresolved' : ''}`}
-        disabled={aborting}
+      {(conflicts.length > 0 || mergeToAbort || pendingCommitOperation) && <button type="button" className={`conflict-indicator${conflicts.length ? ' unresolved' : ''}`}
+        disabled={aborting || applyingCommit}
         onClick={() => {
           selectCommit(null);
           if (conflicts[0]) setFile({ group: 'unstaged', path: conflicts[0].path });
         }}>
-        {conflicts.length > 0 ? `${conflicts.length} ${mergeToAbort ? 'merge ' : ''}${conflicts.length === 1 ? 'conflict' : 'conflicts'}`
-          : mergeToAbort?.squash ? 'Squash ready to commit' : 'Merge ready to commit'}
+        {conflicts.length > 0 ? `${conflicts.length} ${pendingCommitOperation ? `${pendingCommitOperation.operation} ` : mergeToAbort ? 'merge ' : ''}${conflicts.length === 1 ? 'conflict' : 'conflicts'}`
+          : pendingCommitOperation ? `${commitOperationLabels[pendingCommitOperation.operation]} in progress`
+            : mergeToAbort?.squash ? 'Squash ready to commit' : 'Merge ready to commit'}
       </button>}
       {mergeToAbort && <button type="button" className="action-button abort-merge" disabled={aborting || Boolean(syncing)}
         onClick={() => setPendingAbort(mergeToAbort)}>{aborting ? 'Aborting…' : 'Abort merge'}</button>}
+      {pendingCommitOperation && <>
+        <button type="button" className="action-button" disabled={applyingCommit || Boolean(syncing) || conflicts.length > 0}
+          onClick={() => void runCommitOperation({ kind: 'continue', pending: pendingCommitOperation })}>Continue {pendingCommitOperation.operation}</button>
+        <button type="button" className="action-button abort-operation" disabled={applyingCommit || Boolean(syncing)}
+          onClick={() => setCommitToAbort(pendingCommitOperation)}>Abort {pendingCommitOperation.operation}</button>
+      </>}
     </div>
     <div className="workspace" ref={workspace} hidden={Boolean(fileHistory)}>
       <Sidebar repo={repo} selected={commit?.id ?? ''} stashes={stashes} selectedStash={stash} actionForm={actionForm} setActionForm={setActionForm}
@@ -1470,7 +1556,7 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
       <div className="center-pane">
         <History repo={repo} stashes={stashes} selected={selected} localFiles={changes ? localFiles : undefined} lineStats={lineStats}
           pullSources={pullSources} loadingSources={loadingSources} onLoadSources={() => void loadPullRequestSources(true)}
-          covered={Boolean(file)} onSelect={selectCommit} onSelectStash={selectStash} onStashMenu={openStashMenu} />
+          covered={Boolean(file)} onSelect={selectCommit} onCommitMenu={openCommitMenu} onSelectStash={selectStash} onStashMenu={openStashMenu} />
         {file && <FileDiff key={`${diffKind}\0${file.path}`} path={repo.path} file={file} onClose={closeDiff}
           conflict={isConflict ? <ConflictResolver repo={repo.path} file={file.path} onResolved={() => conflictResolved(file)} onError={setSidebarError} /> : undefined} />}
       </div>
@@ -1480,7 +1566,7 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
           onFileMenu={openFileMenu} onReplaceDiff={replaceDiff} onRefresh={clearFile} onCommit={onRepositoryUpdate} onSuccess={showSuccess} onError={setSidebarError} /> :
           stash ? <StashInspector key={stash.id} path={repo.path} stash={stash} selectedFile={file && 'stashId' in file ? file : undefined} onSelectFile={setFile} onFileMenu={openFileMenu} /> :
           commit ? <Inspector key={`${repo.path}\0${commit.id}`} repo={repo} commit={commit} pullSource={pullSources.get(commit.id)} fileIndex={file && 'commitId' in file ? file.index : undefined}
-            onSelectFile={setFile} onFileMenu={openFileMenu} consumeCommitSelection={consumeCommitSelection} onSuccess={showSuccess} onError={setSidebarError} /> :
+            onSelectFile={setFile} onFileMenu={openFileMenu} onCommitMenu={openCommitMenu} consumeCommitSelection={consumeCommitSelection} onSuccess={showSuccess} onError={setSidebarError} /> :
           <aside className="inspector" aria-label="Commit details"><div className="pane-heading">Commit details</div><p className="panel-note">Select a commit to inspect its changes.</p></aside>}
       </div>
     </div>
@@ -1497,6 +1583,13 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
       <button className="open-button secondary" type="button" autoFocus onClick={() => setPendingAbort(undefined)}>Cancel</button>
       <button className="open-button danger-button" type="button" onClick={() => void abortMerge(pendingAbort)}>Abort merge</button>
     </>}>Conflict resolutions and edits made during this merge can be lost.</Popup>}
+    {commitToApply && <CommitOperationDialog {...commitToApply}
+      onDismiss={() => setCommitToApply(undefined)} onConfirm={(action) => void runCommitOperation(action)} />}
+    {commitToAbort && <Popup heading={`Abort ${commitToAbort.operation}?`} onDismiss={() => setCommitToAbort(undefined)} actions={<>
+      <button className="open-button secondary" type="button" autoFocus onClick={() => setCommitToAbort(undefined)}>Cancel</button>
+      <button className="open-button danger-button" type="button"
+        onClick={() => void runCommitOperation({ kind: 'abort', pending: commitToAbort })}>Abort {commitToAbort.operation}</button>
+    </>}>Conflict resolutions and edits made during this {commitToAbort.operation} can be lost.</Popup>}
     {sidebarError && <ErrorPopup error={sidebarError} onDismiss={() => setSidebarError('')} />}
     {searchOpen && <RepositorySearch repo={repo} onDismiss={onCloseSearch} onCommit={selectSearchResult} onFileHistory={openFileHistory} />}
   </>;

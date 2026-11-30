@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { CommandEntry, Titan } from '../shared.js';
+import type { CommandEntry, CommitOperation, Titan } from '../shared.js';
 
 const titan: Titan = {
   supportsWsl: process.platform === 'win32',
@@ -17,6 +17,13 @@ const titan: Titan = {
   close: (path) => ipcRenderer.invoke('repo:close', path),
   details: (path, id, manual) => ipcRenderer.invoke('repo:details', path, id, manual),
   copyCommitSha: (path, id) => ipcRenderer.invoke('repo:copy-commit-sha', path, id),
+  commitMenu: (path, id) => ipcRenderer.invoke('repo:commit-menu', path, id),
+  onCommitOperation: (listener) => {
+    const handle = (_event: unknown, path: string, id: string, operation: CommitOperation) => listener(path, id, operation);
+    ipcRenderer.on('repo:commit-operation-requested', handle);
+    return () => { ipcRenderer.off('repo:commit-operation-requested', handle); };
+  },
+  commitOperation: (path, action) => ipcRenderer.invoke('repo:commit-operation', path, action),
   findCommitsBySha: (path, query) => ipcRenderer.invoke('search:sha', path, query),
   findCommitsByMessage: (path, query) => ipcRenderer.invoke('search:message', path, query),
   trackedFiles: (path) => ipcRenderer.invoke('search:files', path),

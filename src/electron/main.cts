@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, createCommit, deleteLocalBranch, deleteRemoteBranch, findCommitsByMessage, findCommitsBySha, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
-import type { ChangeGroup, Commit, CommitDetails, ConflictResolution, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
+import { abortMerge, applyCommitOperation, createCommit, deleteLocalBranch, deleteRemoteBranch, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import type { ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
 const dist = join(__dirname, '../../dist');
@@ -221,6 +221,35 @@ app.whenReady().then(() => {
   ipcMain.handle('repo:copy-commit-sha', (event, path: string, id: string) => {
     clipboard.writeText(requireCommit(event, path, id).id);
   });
+
+  ipcMain.handle('repo:commit-menu', (event, path: string, id: string) => {
+    const owner = requireWindow(event);
+    const commit = requireCommit(event, path, id);
+    const actions: [CommitOperation, string][] = [['revert', 'Revert commit…'], ['cherry-pick', 'Cherry-pick commit…']];
+    Menu.buildFromTemplate(actions.map(([operation, label]) => ({ id: operation, label, click: () => {
+      if (!owner.isDestroyed()) owner.webContents.send('repo:commit-operation-requested', path, commit.id, operation);
+    } }))).popup({ window: owner });
+  });
+
+  ipcMain.handle('repo:commit-operation', (event, path: string, action: CommitOperationAction) => mutate(event, path, async () => {
+    let run: () => Promise<void>;
+    if (action?.kind === 'start' && (action.operation === 'revert' || action.operation === 'cherry-pick')) {
+      const commit = requireCommit(event, path, action.id);
+      run = () => applyCommitOperation(path, action.operation, commit, action.branch, action.head, action.mainline);
+    } else if (action?.kind === 'continue' || action?.kind === 'abort') {
+      const { kind, pending } = action;
+      run = () => finishCommitOperation(path, pending, kind);
+    } else {
+      throw new Error('Choose a valid commit operation.');
+    }
+    let error: string | undefined;
+    try {
+      await run();
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : String(reason);
+    }
+    return { ...await reloadRepository(path), error };
+  }));
 
   ipcMain.handle('search:sha', (event, path: string, query: unknown) => {
     requireRepository(event, path);

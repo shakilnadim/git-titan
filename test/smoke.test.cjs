@@ -387,6 +387,142 @@ test('open, edit and restore a WSL repository tab', { timeout: 60_000 }, async (
   }
 });
 
+test('revert and cherry-pick commits from the desktop app', { timeout: 45_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-commit-operations-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const write = (file, content) => writeFileSync(join(repo, file), `${content}\n`);
+  const conflictFile = join(repo, 'conflict.txt');
+  const portableFile = join(repo, 'portable.txt');
+  git('init', '-qb', 'main');
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.autocrlf', 'false');
+  write('.gitignore', 'portable.txt');
+  write('conflict.txt', 'Base');
+  git('add', '.');
+  git('commit', '-qm', 'Base');
+  const base = git('rev-parse', 'HEAD');
+  git('switch', '-qc', 'feature');
+  write('portable.txt', 'Portable change');
+  git('add', '-f', 'portable.txt');
+  git('commit', '-qm', 'Add portable file');
+  const portable = git('rev-parse', 'HEAD');
+  write('conflict.txt', 'Feature text');
+  git('commit', '-qam', 'Change feature text');
+  const conflicting = git('rev-parse', 'HEAD');
+  git('switch', '-qc', 'side', base);
+  write('side.txt', 'Side change');
+  git('add', '.');
+  git('commit', '-qm', 'Add side file');
+  git('switch', '-qc', 'integration', portable);
+  git('merge', '-q', '--no-ff', '-m', 'Merge side', 'side');
+  const merge = git('rev-parse', 'HEAD');
+  git('switch', '-q', 'main');
+  write('conflict.txt', 'Main text');
+  git('commit', '-qam', 'Change main text');
+  const original = git('rev-parse', 'HEAD');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository' }).click();
+    const row = (id) => page.locator(`[data-commit-id="${id}"]`);
+    const error = page.getByRole('alertdialog', { name: 'Git error' });
+    const inspector = page.getByRole('complementary', { name: 'Commit details' });
+    const local = page.getByRole('complementary', { name: 'Local changes' });
+    const toolbar = page.getByRole('group', { name: 'Repository actions' });
+    async function choose(id, operation, fromDetails = false) {
+      if (fromDetails) {
+        await row(id).click();
+        await inspector.getByRole('button', { name: 'Commit actions' }).waitFor();
+      }
+      await app.evaluate(({ Menu }, operation) => {
+        const popup = Menu.prototype.popup;
+        Menu.prototype.popup = function () {
+          Menu.prototype.popup = popup;
+          const item = this.getMenuItemById(operation);
+          item.click();
+        };
+      }, operation);
+      if (fromDetails) await inspector.getByRole('button', { name: 'Commit actions' }).click();
+      else await row(id).click({ button: 'right' });
+      const title = operation === 'revert' ? 'Revert' : 'Cherry-pick';
+      const dialog = page.getByRole('dialog', { name: `${title} commit?` });
+      await dialog.getByText('main', { exact: true }).waitFor();
+      return { dialog, apply: () => dialog.getByRole('button', { name: title, exact: true }).click() };
+    }
+
+    const canceled = await choose(portable, 'cherry-pick');
+    await canceled.dialog.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(git('rev-parse', 'HEAD'), original);
+    write('portable.txt', 'Ignored local work');
+    await (await choose(portable, 'cherry-pick')).apply();
+    await error.getByText(/Move the ignored files at portable\.txt/).waitFor();
+    assert.equal(readFileSync(portableFile, 'utf8'), 'Ignored local work\n');
+    assert.equal(git('rev-parse', 'HEAD'), original);
+    await error.getByRole('button', { name: 'Close' }).click();
+    rmSync(portableFile);
+
+    await (await choose(portable, 'cherry-pick')).apply();
+    await page.getByRole('status').filter({ hasText: 'Commit cherry-picked.' }).waitFor();
+    const picked = git('rev-parse', 'HEAD');
+    assert.notEqual(picked, portable);
+    assert.equal(git('rev-parse', 'HEAD^'), original);
+    assert.equal(readFileSync(portableFile, 'utf8'), 'Portable change\n');
+
+    await (await choose(picked, 'revert', true)).apply();
+    await page.getByRole('status').filter({ hasText: 'Commit reverted.' }).waitFor();
+    const reverted = git('rev-parse', 'HEAD');
+    assert.equal(git('rev-parse', 'HEAD^'), picked);
+    assert.match(git('log', '-1', '--format=%s'), /^Revert "Add portable file"$/);
+    assert.throws(() => readFileSync(portableFile), { code: 'ENOENT' });
+
+    await (await choose(conflicting, 'revert')).apply();
+    await error.getByText(/Revert has conflicts/).waitFor();
+    await error.getByRole('button', { name: 'Close' }).click();
+    await toolbar.getByRole('button', { name: 'Abort revert' }).click();
+    await page.getByRole('dialog', { name: 'Abort revert?' }).getByRole('button', { name: 'Abort revert' }).click();
+    await page.getByRole('status').filter({ hasText: 'Revert aborted.' }).waitFor();
+    assert.equal(git('rev-parse', 'HEAD'), reverted);
+    assert.equal(readFileSync(conflictFile, 'utf8'), 'Main text\n');
+    assert.equal(git('status', '--porcelain'), '');
+
+    await (await choose(conflicting, 'cherry-pick')).apply();
+    await error.getByText(/Cherry-pick has conflicts/).waitFor();
+    await error.getByRole('button', { name: 'Close' }).click();
+    const continuation = toolbar.getByRole('button', { name: 'Continue cherry-pick' });
+    assert.equal(await continuation.isDisabled(), true);
+    await local.getByRole('button', { name: 'Resolve conflict.txt' }).click();
+    await page.getByRole('button', { name: 'Use incoming version', exact: true }).click();
+    await continuation.click();
+    await continuation.waitFor({ state: 'hidden' });
+    assert.equal(git('log', '-1', '--format=%s'), 'Change feature text');
+    assert.equal(readFileSync(conflictFile, 'utf8'), 'Feature text\n');
+    assert.equal(git('status', '--porcelain'), '');
+
+    const beforeMerge = git('rev-parse', 'HEAD');
+    const cherryPickMerge = await choose(merge, 'cherry-pick');
+    await cherryPickMerge.dialog.getByRole('combobox', { name: 'Mainline parent' }).selectOption('2');
+    await cherryPickMerge.apply();
+    await page.waitForFunction(({ oldHead }) => {
+      const first = document.querySelector('.commit-row[aria-pressed="true"]');
+      return first && first.getAttribute('data-commit-id') !== oldHead;
+    }, { oldHead: beforeMerge });
+    assert.equal(git('rev-parse', 'HEAD^'), beforeMerge);
+    assert.equal(readFileSync(portableFile, 'utf8'), 'Portable change\n');
+    assert.throws(() => readFileSync(join(repo, 'side.txt')), { code: 'ENOENT' });
+  } finally {
+    await app.close();
+  }
+});
+
 test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-conflicts-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));

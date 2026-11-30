@@ -24,6 +24,8 @@ To delete a branch on the server, right-click it under **Remote branches**, sele
 
 To delete a local branch, right-click it under **Local branches** and choose **Delete branch…**. If Git reports that the branch is unmerged, Git Titan asks whether to force delete it. Git still protects checked-out branches.
 
+Right-click a commit in the history or open **Actions** in its details. **Revert commit…** creates a new commit that reverses the selected changes. **Cherry-pick commit…** applies the selected changes to the current checkout. For a merge commit, choose the parent Git should use as the baseline. If you encounter conflicts, resolve them in **Local Changes**, then use **Continue** or **Abort** in the toolbar.
+
 Use **Stash** to save staged and unstaged changes temporarily. Add a message or select **Include untracked files** if needed. Select a stash in the commit graph or the References sidebar, then select a changed file to open its diff. In the sidebar, **Apply** restores a stash and keeps it in the list. **Pop** restores it and removes it from the list after a successful restore. Both restore the staged state.
 
 ## Run locally

@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { scanConflictBlocks } from '../conflicts.js';
 import { exec, withCommandHistory } from './commands.cjs';
 import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
-import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
+import type { ChangedFile, ChangeGroup, Commit, CommitDetails, CommitOperation, ConflictDetails, ConflictResolution, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
 
 const historyLimit = 300;
 const squashSourceTrailer = 'Git-Titan-Squash-Source';
@@ -15,7 +15,7 @@ const commitFormat = `--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%(trailers:key=${
 const logOptions = ['--no-show-signature', '--no-notes', '--no-decorate', '--encoding=UTF-8', '-z', commitFormat];
 
 async function git(folder: string, args: string[], options: {
-  onExitOne?: 'empty' | 'diff'; input?: string; timeout?: number; network?: boolean; literalPathspecs?: boolean;
+  onExitOne?: 'empty' | 'diff' | 'missing'; input?: string; timeout?: number; network?: boolean; literalPathspecs?: boolean;
   locale?: 'C'; encoding?: 'latin1';
 } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -46,6 +46,7 @@ async function git(folder: string, args: string[], options: {
       throw new Error(`Make sure WSL is available and Git is installed in ${wsl.distro}.`);
     }
     if (Number(failure.code) === 1 && options.onExitOne === 'empty') return '';
+    if (Number(failure.code) === 1 && options.onExitOne === 'missing') return 'missing';
     // A no-index diff can return its patch along with a line-ending warning on stderr.
     if (Number(failure.code) === 1 && options.onExitOne === 'diff' && (failure.stdout || !failure.stderr?.trim())) {
       return failure.stdout ?? '';
@@ -355,6 +356,26 @@ async function currentMergeHead(path: string) {
   return (await git(path, ['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'], { onExitOne: 'empty' })).trim();
 }
 
+async function hasGitState(path: string, names: string[]) {
+  const gitDir = (await git(path, ['rev-parse', '--absolute-git-dir'])).replace(/\r?\n$/, '');
+  const wsl = wslLocation(path);
+  const directory = wsl ? windowsWslPath(wsl.distro, gitDir) : gitDir;
+  const entries = await Promise.all(names.map((name) => lstat(join(directory, name)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  })));
+  return entries.some(Boolean);
+}
+
+async function getCommitOperation(path: string): Promise<PendingCommitOperation | undefined> {
+  const [pick, revert] = await Promise.all(['CHERRY_PICK_HEAD', 'REVERT_HEAD'].map(async (ref) => {
+    if (await git(path, ['show-ref', '--verify', '--quiet', ref], { onExitOne: 'missing' }) === 'missing') return '';
+    return (await git(path, ['show-ref', '--verify', '--hash', ref])).trim();
+  }));
+  // Rebase can also set CHERRY_PICK_HEAD and has its own continuation and abort commands.
+  if ((!pick && !revert) || await hasGitState(path, ['rebase-merge', 'rebase-apply'])) return;
+  return revert ? { operation: 'revert', id: revert } : { operation: 'cherry-pick', id: pick };
+}
+
 async function squashMessage(path: string) {
   const gitPath = (await git(path, ['rev-parse', '--path-format=absolute', '--git-path', 'SQUASH_MSG'])).replace(/\r?\n$/, '');
   const wsl = wslLocation(path);
@@ -374,13 +395,14 @@ function squashTrailers(source: string, sourceId?: string) {
 }
 
 export async function getLocalChanges(path: string): Promise<LocalChanges> {
-  const [output, mergeHead, squash] = await Promise.all([
+  const [output, mergeHead, squash, commitOperation] = await Promise.all([
     git(path, ['status', '--porcelain=v2', '-z', '--untracked-files=all', '--ignore-submodules=none', '--renames']),
     currentMergeHead(path),
     squashMessage(path),
+    getCommitOperation(path),
   ]);
   const records = output.split('\0');
-  const changes: LocalChanges = { staged: [], unstaged: [], mergeHead: mergeHead || undefined, squashSource: mergeHead ? undefined : squash.source };
+  const changes: LocalChanges = { staged: [], unstaged: [], mergeHead: mergeHead || undefined, squashSource: mergeHead ? undefined : squash.source, commitOperation };
 
   for (let index = 0; index < records.length - 1; index++) {
     const record = records[index];
@@ -611,6 +633,7 @@ export async function unstageAll(path: string) {
 
 export async function createCommit(path: string, message: string) {
   if (typeof message !== 'string' || !message.trim() || message.includes('\0')) throw new Error('Enter a valid commit message.');
+  if (await getCommitOperation(path)) throw new Error('Continue or abort the commit operation in progress.');
   const squash = await squashMessage(path);
   const input = squash.source && !(await currentMergeHead(path))
     ? `${message.trim()}\n\n${squashTrailers(squash.source, squash.sourceId)}` : message.trim();
@@ -629,6 +652,7 @@ async function validateBranchName(path: string, branch: string) {
 
 export async function switchBranch(path: string, branch: string, create: boolean) {
   if ((await squashMessage(path)).source) throw new Error('Commit or abort the squash before switching branches.');
+  if (await getCommitOperation(path)) throw new Error('Continue or abort the commit operation before switching branches.');
   await validateBranchName(path, branch);
   await git(path, ['switch', '--no-guess', '--no-overwrite-ignore', ...(create ? ['-c', branch] : ['--', branch])], { timeout: 120_000 });
 }
@@ -659,7 +683,7 @@ export async function mergeBranches(path: string, source: string, destination: s
   ]);
   if (!sourceId || !destinationId) throw new Error('A branch no longer exists. Refresh the repository and try again.');
   if (branch !== expectedBranch) throw new Error('The checked-out branch changed. Review the current branch and try again.');
-  if (changes.mergeHead || changes.squashSource) throw new Error('Finish the merge in progress before starting another merge.');
+  if (changes.mergeHead || changes.squashSource || changes.commitOperation) throw new Error('Finish the Git operation in progress before merging branches.');
   if (changes.staged.length || changes.unstaged.some((file) => file.status !== '?')) {
     throw new Error('Commit or stash your tracked changes before merging branches.');
   }
@@ -691,6 +715,71 @@ export async function abortMerge(path: string, expected: string, squash: boolean
   // Choosing a side can stage the exact blob without recording the working file's stat data.
   await git(path, ['update-index', '--unmerged', '--refresh'], { onExitOne: 'empty' });
   await git(path, ['merge', '--abort'], { timeout: 120_000 });
+}
+
+export async function applyCommitOperation(path: string, operation: CommitOperation, commit: Commit, branch: string, head: string, mainline?: number) {
+  if (commit.parents.length > 1
+    ? typeof mainline !== 'number' || !Number.isInteger(mainline) || mainline < 1 || mainline > commit.parents.length
+    : mainline !== undefined) {
+    throw new Error('Choose a valid mainline parent for the merge commit.');
+  }
+  const [changes, busy] = await Promise.all([
+    getLocalChanges(path), hasGitState(path, ['rebase-merge', 'rebase-apply', 'sequencer']),
+  ]);
+  if (busy || changes.mergeHead || changes.squashSource || changes.commitOperation) {
+    throw new Error('Finish the Git operation in progress before starting a revert or cherry-pick.');
+  }
+  if (changes.staged.length || changes.unstaged.some(({ status }) => status !== '?')) {
+    throw new Error('Commit or stash your tracked changes before starting a revert or cherry-pick.');
+  }
+  const parent = commit.parents[(mainline ?? 1) - 1];
+  const revisions = parent ? (operation === 'revert' ? [commit.id, parent] : [parent, commit.id])
+    : ['--root', ...(operation === 'revert' ? ['-R'] : []), commit.id];
+  await protectIgnoredFiles(path, revisions);
+  const [checkedOutBranch, checkedOutHead] = await Promise.all([
+    currentBranch(path), git(path, ['rev-parse', '--verify', '--quiet', 'HEAD'], { onExitOne: 'empty' }),
+  ]);
+  if (!checkedOutHead) throw new Error('Check out a commit before starting a revert or cherry-pick.');
+  if (checkedOutHead.trim() !== head || checkedOutBranch !== branch) {
+    throw new Error('The checkout changed. Review the current branch and try again.');
+  }
+  await git(path, [operation, '--no-edit', ...(mainline === undefined ? [] : ['--mainline', String(mainline)]), '--', commit.id], { timeout: 120_000 });
+}
+
+async function protectIgnoredFiles(path: string, revisions: string[]) {
+  // Git's sequencer can overwrite ignored files when applying a commit.
+  const ignored = await git(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']);
+  if (!ignored) return;
+  const [files, ignoreCase] = await Promise.all([
+    diffFiles(path, revisions), git(path, ['config', '--type=bool', '--get', 'core.ignoreCase'], { onExitOne: 'empty' }),
+  ]);
+  const normalize = (file: string) => ignoreCase.trim() === 'true' ? file.toLowerCase() : file;
+  const paths = ignored.split('\0').filter(Boolean).map((file) => normalize(file.replace(/\/$/, '')));
+  const ignoredPaths = new Set(paths);
+  for (const file of files) {
+    if (file.status === 'D') continue;
+    const target = normalize(file.path);
+    if (ignoredPaths.has(target) || paths.some((entry) => entry.startsWith(`${target}/`))) {
+      throw new Error(`Move the ignored files at ${file.path} before applying this commit.`);
+    }
+    if (paths.some((entry) => target.startsWith(`${entry}/`))) {
+      const exists = await lstat(join(path, file.path)).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return false;
+        if (error.code === 'ENOTDIR') return true;
+        throw error;
+      });
+      if (exists) throw new Error(`Move the ignored files blocking ${file.path} before applying this commit.`);
+    }
+  }
+}
+
+export async function finishCommitOperation(path: string, pending: PendingCommitOperation, action: 'continue' | 'abort') {
+  const current = await getCommitOperation(path);
+  if (!current || current.operation !== pending?.operation || current.id !== pending.id) {
+    throw new Error('The commit operation changed. Refresh Local Changes and try again.');
+  }
+  if (action === 'abort') await git(path, ['update-index', '--unmerged', '--refresh'], { onExitOne: 'empty' });
+  await git(path, ['-c', 'core.editor=true', current.operation, `--${action}`], { timeout: 120_000 });
 }
 
 export async function syncBranch(path: string, action: RemoteAction, expectedBranch: string, chosenRemote?: string) {
