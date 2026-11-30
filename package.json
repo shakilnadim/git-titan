@@ -3,11 +3,12 @@
   "version": "1.0.0",
   "description": "A desktop Git history and diff browser.",
   "private": true,
+  "packageManager": "bun@1.4.5",
   "main": "dist-electron/electron/main.cjs",
   "scripts": {
     "build": "tsc -p tsconfig.electron.json && tsc -p tsconfig.json && vite build",
-    "start": "npm run build && electron .",
-    "test": "npm run build && node --test"
+    "start": "bun run build && electron .",
+    "test": "bun run build && bun test"
   },
   "type": "commonjs",
   "dependencies": {

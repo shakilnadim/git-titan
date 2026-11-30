@@ -28,15 +28,17 @@ Use **Stash** to save staged and unstaged changes temporarily. Add a message or 
 
 ## Run locally
 
-Install Node.js 24 and make sure Git is on your PATH. From this directory, run:
+Install Bun 1.4.5 and make sure Git is on your PATH. From this directory, run:
 
 ```sh
-npm ci
-npm start
+bun install --frozen-lockfile
+bun run start
 ```
+
+Bun installs dependencies, builds the app, and runs the tests. Electron supplies its own embedded Node.js runtime for the desktop app, so a separate Node.js installation is unnecessary.
 
 The app opens any local working tree, including a subfolder inside one. This milestone shows up to 300 commits. Merge commits are compared with their first parent.
 
 ## Verify
 
-`npm test` builds the app and launches Electron against a temporary Git repository. On a headless Linux runner, use `xvfb-run --auto-servernum npm test`. The CI workflow is configured for Windows, Ubuntu 24.04, and macOS.
+`bun run test` builds the app and launches Electron against temporary Git repositories. On a headless Linux runner, use `xvfb-run --auto-servernum bun run test`. The CI workflow is configured for Windows, Ubuntu 24.04, and macOS.

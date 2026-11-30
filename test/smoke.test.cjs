@@ -1588,9 +1588,9 @@ if (agent === 'codex') {
 `);
   for (const name of ['codex', 'claude', 'copilot']) {
     if (process.platform === 'win32') {
-      writeFileSync(join(shims, `${name}.cmd`), `@"%TITAN_TEST_NODE%" "%TITAN_TEST_AGENT_SCRIPT%" ${name} %*\r\n`);
+      writeFileSync(join(shims, `${name}.cmd`), `@"%TITAN_TEST_BUN%" "%TITAN_TEST_AGENT_SCRIPT%" ${name} %*\r\n`);
     } else {
-      writeFileSync(join(shims, name), `#!/bin/sh\nexec "$TITAN_TEST_NODE" "$TITAN_TEST_AGENT_SCRIPT" ${name} "$@"\n`, { mode: 0o700 });
+      writeFileSync(join(shims, name), `#!/bin/sh\nexec "$TITAN_TEST_BUN" "$TITAN_TEST_AGENT_SCRIPT" ${name} "$@"\n`, { mode: 0o700 });
     }
   }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^path$/i.test(key)));
@@ -1605,7 +1605,7 @@ if (agent === 'codex') {
     ].join('\r\n'));
     env.PATH = [olderCodex, env.PATH].join(delimiter);
   }
-  env.TITAN_TEST_NODE = process.execPath;
+  env.TITAN_TEST_BUN = process.execPath;
   env.TITAN_TEST_AGENT_SCRIPT = runner;
   env.TITAN_TEST_AGENT_FAILURE = join(fixture, 'agent-failure');
   const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${profile}`], env });
