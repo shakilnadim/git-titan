@@ -35,6 +35,13 @@ function requireCommit(event: IpcMainInvokeEvent, path: string, id: string) {
   return commit;
 }
 
+function requireFileHistoryEntry(event: IpcMainInvokeEvent, path: string, file: string, id: string, start?: string) {
+  requireRepository(event, path);
+  const entry = fileHistories.get(path)?.get(JSON.stringify([file, start]))?.get(id);
+  if (!entry) throw new Error('This commit is outside the file history.');
+  return entry;
+}
+
 function requireRepository(event: IpcMainInvokeEvent, path: string) {
   requireWindow(event);
   const tab = session.tabs.find((entry) => entry.path === path);
@@ -281,10 +288,15 @@ app.whenReady().then(() => {
     return entries;
   });
   ipcMain.handle('search:file-history-diff', (event, path: string, file: string, id: string, wholeFile?: boolean, start?: string) => {
-    requireRepository(event, path);
-    const entry = fileHistories.get(path)?.get(JSON.stringify([file, start]))?.get(id);
-    if (!entry) throw new Error('This commit is outside the file history.');
+    const entry = requireFileHistoryEntry(event, path, file, id, start);
     return withCommandHistory(path, () => getDiff(path, entry.commit, entry.file, wholeFile));
+  });
+  ipcMain.handle('search:file-history-commit-menu', (event, path: string, file: string, id: string, start?: string) => {
+    const owner = requireWindow(event);
+    const { commit } = requireFileHistoryEntry(event, path, file, id, start);
+    Menu.buildFromTemplate([{
+      id: 'copy-commit-sha', label: 'Copy commit SHA', click: () => clipboard.writeText(commit.id),
+    }]).popup({ window: owner });
   });
   ipcMain.handle('repo:file-menu', (event, path: string, file: unknown, start?: string) => {
     const owner = requireWindow(event);

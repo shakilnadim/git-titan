@@ -17,6 +17,37 @@ async function dragDivider(divider, x, y) {
   await mouse.up();
 }
 
+test('show platform search shortcuts and open each search mode from the keyboard', { timeout: 30_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-search-shortcuts-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  execFileSync('git', ['init', '-q', repo]);
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    const isMac = process.platform === 'darwin';
+    const trigger = page.getByRole('button', { name: 'Search', exact: true });
+    await trigger.waitFor();
+    assert.equal(await trigger.locator('kbd').textContent(), isMac ? '⌘K' : 'Ctrl+K');
+    assert.equal(await trigger.getAttribute('aria-keyshortcuts'), isMac ? 'Meta+K' : 'Control+K');
+    await page.keyboard.press(isMac ? 'Meta+k' : 'Control+k');
+    const search = page.getByRole('dialog', { name: 'Search repository' });
+    for (const [number, name] of [[2, 'Commit messages'], [3, 'File history'], [1, 'Commit SHA']]) {
+      const mode = search.getByRole('button', { name, exact: true });
+      assert.equal(await mode.locator('kbd').textContent(), `${isMac ? '⌥' : 'Alt+'}${number}`);
+      assert.equal(await mode.getAttribute('aria-keyshortcuts'), `Alt+${number}`);
+      await page.keyboard.press(`Alt+${number}`);
+      assert.equal(await mode.getAttribute('aria-pressed'), 'true');
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test('search the active repository by SHA, message and file history', { timeout: 30_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-search-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
@@ -119,6 +150,27 @@ test('search the active repository by SHA, message and file history', { timeout:
     await search.getByRole('button', { name: 'current name.txt', exact: true }).click();
     await search.waitFor({ state: 'hidden' });
     await fileHistory.getByRole('button', { name: /Merge file update/, pressed: true }).waitFor();
+    await app.evaluate(({ Menu, clipboard }) => {
+      const popup = Menu.prototype.popup;
+      globalThis.fileHistoryCopy = new Promise((resolve) => {
+        Menu.prototype.popup = function () {
+          Menu.prototype.popup = popup;
+          const item = this.getMenuItemById('copy-commit-sha');
+          const writeText = clipboard.writeText;
+          let copied;
+          clipboard.writeText = (value) => { copied = value; };
+          try {
+            item?.click();
+            resolve({ label: item?.label, copied });
+          } finally {
+            clipboard.writeText = writeText;
+          }
+        };
+      });
+    });
+    await fileHistory.getByRole('button', { name: /Rename the archive/, pressed: false }).click({ button: 'right' });
+    assert.deepEqual(await app.evaluate(() => globalThis.fileHistoryCopy), { label: 'Copy commit SHA', copied: renameSha });
+    await fileHistory.getByRole('button', { name: /Merge file update/, pressed: true }).waitFor();
     const divider = page.getByRole('separator', { name: 'Resize file history' });
     const initialWidth = (await fileHistory.boundingBox()).width;
     await dragDivider(divider, -60, 0);
@@ -160,7 +212,7 @@ test('search the active repository by SHA, message and file history', { timeout:
 
     await page.getByRole('button', { name: 'Open repository', exact: true }).click();
     await page.getByRole('button', { name: 'other fixture', exact: true, pressed: true }).waitFor();
-    await page.getByRole('button', { name: /Search Ctrl\+K/ }).click();
+    await page.getByRole('button', { name: 'Search', exact: true }).click();
     await sha.fill(oldSha);
     await sha.press('Enter');
     await search.getByText('No matching commits.').waitFor();

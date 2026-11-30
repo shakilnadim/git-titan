@@ -76,6 +76,7 @@ export type CommandEntry = {
 export type CommandOutput = { stdout: string; stderr: string };
 
 export type Titan = {
+  isMac: boolean;
   supportsWsl: boolean;
   commandHistory: (repository: string | null) => Promise<CommandEntry[]>;
   clearCommandHistory: (repository: string | null) => Promise<number>;
@@ -95,6 +96,7 @@ export type Titan = {
   trackedFiles: (repository: string) => Promise<string[]>;
   fileHistory: (repository: string, file: string, start?: string) => Promise<FileHistoryEntry[]>;
   fileHistoryDiff: (repository: string, file: string, commitId: string, wholeFile?: boolean, start?: string) => Promise<FileDiff>;
+  fileHistoryCommitMenu: (repository: string, file: string, commitId: string, start?: string) => Promise<void>;
   fileMenu: (repository: string, file: string, start?: string) => Promise<void>;
   onFileHistory: (listener: (repository: string, file: string, start?: string) => void) => () => void;
   diff: (repository: string, id: string, fileIndex: number, wholeFile?: boolean) => Promise<FileDiff>;

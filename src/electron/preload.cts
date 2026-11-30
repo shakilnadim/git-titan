@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { CommandEntry, CommitOperation, Titan } from '../shared.js';
 
 const titan: Titan = {
+  isMac: process.platform === 'darwin',
   supportsWsl: process.platform === 'win32',
   commandHistory: (path) => ipcRenderer.invoke('commands:history', path),
   clearCommandHistory: (path) => ipcRenderer.invoke('commands:clear', path),
@@ -29,6 +30,7 @@ const titan: Titan = {
   trackedFiles: (path) => ipcRenderer.invoke('search:files', path),
   fileHistory: (path, file, start) => ipcRenderer.invoke('search:file-history', path, file, start),
   fileHistoryDiff: (path, file, id, wholeFile, start) => ipcRenderer.invoke('search:file-history-diff', path, file, id, wholeFile, start),
+  fileHistoryCommitMenu: (path, file, id, start) => ipcRenderer.invoke('search:file-history-commit-menu', path, file, id, start),
   fileMenu: (path, file, start) => ipcRenderer.invoke('repo:file-menu', path, file, start),
   onFileHistory: (listener) => {
     const receive = (_event: Electron.IpcRendererEvent, path: string, file: string, start?: string) => listener(path, file, start);

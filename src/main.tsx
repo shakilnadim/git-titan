@@ -718,10 +718,11 @@ function Patch({ load, wholeFile, live = false }: { load: (automatic?: boolean) 
 
 type OpenFileHistory = { path: string; entries: FileHistoryEntry[]; start?: string };
 
-function FileHistoryViewer({ repository, history, onClose }: {
+function FileHistoryViewer({ repository, history, onClose, onError }: {
   repository: string;
   history: OpenFileHistory;
   onClose: () => void;
+  onError: (error: string) => void;
 }) {
   const [selected, setSelected] = useState<FileHistoryEntry | undefined>(history.entries[0]);
   const [wholeFile, setWholeFile] = useState(false);
@@ -738,7 +739,11 @@ function FileHistoryViewer({ repository, history, onClose }: {
       </div>
       <ul className="search-results" aria-label="File commits">
         {history.entries.map((entry) => <li key={entry.commit.id}>
-          <button type="button" aria-pressed={entry === selected} onClick={() => setSelected(entry)}>
+          <button type="button" aria-pressed={entry === selected} onClick={() => setSelected(entry)} onContextMenu={(event) => {
+            event.preventDefault();
+            void window.titan.fileHistoryCommitMenu(repository, history.path, entry.commit.id, history.start)
+              .catch((reason) => onError(message(reason)));
+          }}>
             <strong>{entry.commit.subject || '(no subject)'}</strong>
             <span><code>{entry.commit.id.slice(0, 7)}</code> · {entry.commit.author} · {shortDate.format(new Date(entry.commit.date))}</span>
           </button>
@@ -1571,7 +1576,7 @@ function RepositoryWorkspace({ repo, syncing, searchOpen, onCloseSearch, onPull,
       </div>
     </div>
     {fileHistory && <FileHistoryViewer key={`${fileHistory.path}\0${fileHistory.start ?? ''}\0${fileHistory.entries[0]?.commit.id ?? ''}`}
-      repository={repo.path} history={fileHistory} onClose={() => setFileHistory(undefined)} />}
+      repository={repo.path} history={fileHistory} onClose={() => setFileHistory(undefined)} onError={setSidebarError} />}
     {stashToRemove && <Popup heading="Remove stash?" onDismiss={() => setStashToRemove(undefined)} actions={<>
       <button className="open-button secondary" type="button" autoFocus onClick={() => setStashToRemove(undefined)}>Cancel</button>
       <button className="open-button danger-button" type="button" onClick={() => {
@@ -1733,8 +1738,10 @@ function App() {
               onClick={() => void update(() => window.titan.close(tab.path))} />
           </div>)}
         </div>
-        <button type="button" className="repository-search-trigger" onClick={() => setSearchOpen(true)}
-          aria-keyshortcuts="Control+K Meta+K">Search <kbd>Ctrl+K</kbd></button>
+        <button type="button" className="repository-search-trigger" aria-label="Search" onClick={() => setSearchOpen(true)}
+          aria-keyshortcuts={window.titan.isMac ? 'Meta+K' : 'Control+K'}>
+          Search <kbd>{window.titan.isMac ? <span className="shortcut-symbol">⌘</span> : 'Ctrl+'}K</kbd>
+        </button>
         <RepositoryOpenButtons opening={opening} onOpen={open} secondary />
       </>}
     </header>

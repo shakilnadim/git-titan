@@ -159,7 +159,9 @@ export function RepositorySearch({ repo, onDismiss, onCommit, onFileHistory }: {
       <div className="search-modes" role="group" aria-label="Search options">
         {modeKeys.map((key) => <button type="button" key={key} className="action-button"
           aria-pressed={mode === key} aria-label={modes[key].label} aria-keyshortcuts={`Alt+${modes[key].shortcut}`}
-          onClick={() => setMode(key)}>{modes[key].label} <kbd>Alt+{modes[key].shortcut}</kbd></button>)}
+          onClick={() => setMode(key)}>
+          {modes[key].label} <kbd>{window.titan.isMac ? <span className="shortcut-symbol">⌥</span> : 'Alt+'}{modes[key].shortcut}</kbd>
+        </button>)}
       </div>
       <SearchForm key={mode} path={repo.path} mode={mode} onCommit={onCommit} onFileHistory={onFileHistory} />
     </> : <p className="panel-note">Open a repository to search its commits and file history.</p>}
