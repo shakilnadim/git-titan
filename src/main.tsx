@@ -3,9 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { CommandHistory } from './command-history';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
 import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
-import { PaneDivider, PaneLayoutProvider, ResizableList } from './pane-layout';
+import { HistoryColumns, PaneDivider, PaneLayoutProvider, ResizableList } from './pane-layout';
 import { RepositorySearch } from './repository-search';
-import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, FileHistoryEntry, LocalChanges, LocalLineStats, PullRequestSource, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
+import type { ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, ConflictDetails, ConflictResolution, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PullRequestSource, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession } from './shared';
 import './style.css';
 
 const colors = ['#96d8a2', '#87b8f5', '#d4a4fa', '#efb479', '#70cecb', '#ec91a8'];
@@ -89,7 +89,7 @@ function message(error: unknown) {
 }
 
 function BrandMark() {
-  return <span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>;
+  return <img className="brand-mark" src="/assets/git-titan.png" alt="" />;
 }
 
 function ActionIcon({ name }: { name: 'pull' | 'push' | 'stash' | 'branch' }) {
@@ -502,7 +502,6 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
   const graph = useMemo(() => layoutGraph(repo.commits, (id) => pullSources.get(id)?.sourceCommitId), [repo.commits, pullSources]);
   const changeSummary = useId();
   const selectedStash = selected && typeof selected === 'object' ? selected : undefined;
-  const columnStyle = { minWidth: graph.width + 314 };
   const badges = useMemo(() => {
     const byCommit = new Map<string, Map<string, HistoryBadge>>();
     const remoteNames = [...repo.remotes].sort((a, b) => b.length - a.length);
@@ -532,12 +531,12 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
         title="Look up source branches for merged GitHub pull requests">{loadingSources ? 'Loading PR sources…' : 'Load GitHub PR sources'}</button>}
     </div>
     <div className="history-scroll">
-        <div className="columns" style={columnStyle}><span style={{ width: graph.width }}>Graph</span><span>Commit</span><span>Author</span><span>Date</span><span>SHA</span></div>
-        <button type="button" className="graph-work-row columns" style={columnStyle}
+      <HistoryColumns key={repo.path} repository={repo.path} graphWidth={graph.width}>
+        <button type="button" className="graph-work-row columns"
           aria-label="Local Changes" aria-describedby={localFiles === undefined ? undefined : changeSummary} aria-pressed={selected === null} onClick={() => onSelect(null)}>
-          <span className="graph-entry-icon" style={{ width: graph.width }} aria-hidden="true"><span className="local-node" /></span>
-          <span className="commit-summary">
-            <span className="truncate">Local Changes</span>
+          <span className="history-cell" aria-hidden="true"><span className="graph-entry-icon" style={{ width: graph.width }}><span className="local-node" /></span></span>
+          <span className="history-cell"><span className="commit-summary">
+            <span className="truncate" data-history-value="">Local Changes</span>
             {localFiles !== undefined && <span id={changeSummary} className="graph-changes-summary" title="Net line changes, including untracked text files.">
               <span>{localFiles} {localFiles === 1 ? 'file' : 'files'}</span>
               {lineStats && <>
@@ -545,14 +544,14 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
                 <span className="lines-removed" title="Lines removed">−{lineStats.removed}</span>
               </>}
             </span>}
-          </span><span /><span /><span />
+          </span></span><span /><span /><span />
         </button>
         {stashes?.map((entry) => <button type="button" key={`${entry.selector}:${entry.id}`} data-stash-selector={entry.selector}
-          className="graph-work-row stash-row columns" style={columnStyle} aria-pressed={sameStash(selectedStash, entry)}
+          className="graph-work-row stash-row columns" aria-pressed={sameStash(selectedStash, entry)}
           onClick={() => onSelectStash(entry)} onContextMenu={(event) => onStashMenu(event, entry)}>
-          <span className="graph-entry-icon" style={{ width: graph.width }}><ActionIcon name="stash" /></span>
-          <span className="commit-summary"><code className="stash-selector">{entry.selector}</code><span className="truncate" title={entry.summary}>{entry.summary}</span></span>
-          <span /><span /><code className="row-meta">{entry.id.slice(0, 7)}</code>
+          <span className="history-cell"><span className="graph-entry-icon" style={{ width: graph.width }}><ActionIcon name="stash" /></span></span>
+          <span className="history-cell"><span className="commit-summary"><code className="stash-selector" data-history-value="">{entry.selector}</code><span className="truncate" data-history-value="">{entry.summary}</span></span></span>
+          <span /><span /><code className="history-cell row-meta"><span data-history-value={entry.id}>{entry.id.slice(0, 7)}</span></code>
         </button>)}
         {repo.commits.length === 0 && <p className="panel-note">This repository has no commits yet.</p>}
         {repo.commits.map((commit, index) => {
@@ -560,10 +559,10 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
           const pullSource = pullSources.get(commit.id);
           const source = commit.squashSource ? `Squashed from ${commit.squashSource}` : pullSource ? `From ${pullSource.branch}` : undefined;
           const sourceId = graph.connectedSources.get(commit.id);
-          return <button type="button" key={commit.id} data-commit-id={commit.id} className="commit-row columns" style={columnStyle}
+          return <button type="button" key={commit.id} data-commit-id={commit.id} className="commit-row columns"
             aria-pressed={selected === commit.id} onClick={() => onSelect(commit.id)}>
-            <GraphCell row={graph.rows[index]} width={graph.width} />
-            <span className="commit-summary">
+            <span className="history-cell"><GraphCell row={graph.rows[index]} width={graph.width} /></span>
+            <span className="history-cell"><span className="commit-summary">
               {labels.slice(0, 2).map((badge) => {
                 if (badge.kind === 'tag') return <span key={`tag:${badge.name}`} className="ref-label tag" title={badge.name}>{badge.name}</span>;
                 const hasRemote = badge.remotes.length > 0;
@@ -578,13 +577,15 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
               {labels.length > 2 && <span className="more-refs" title={labels.slice(2).map((badge) => badge.name).join(', ')}>+{labels.length - 2}</span>}
               {source && <span className="ref-label source-label" title={[source, pullSource && `${pullSource.repository} #${pullSource.number}`,
                 sourceId && `Source commit ${sourceId.slice(0, 7)}`].filter(Boolean).join(' · ')}>{source}</span>}
-              <span className="truncate" title={commit.subject}>{commit.subject || '(no subject)'}</span>
-            </span>
-            <span className="truncate row-meta">{commit.author}</span><time className="row-meta" dateTime={commit.date}>{shortDate.format(new Date(commit.date))}</time>
-            <code className="row-meta">{commit.id.slice(0, 7)}</code>
+              <span className="truncate" data-history-value="">{commit.subject || '(no subject)'}</span>
+            </span></span>
+            <span className="history-cell row-meta"><span data-history-value="">{commit.author}</span></span>
+            <time className="history-cell row-meta" dateTime={commit.date}><span data-history-value="">{shortDate.format(new Date(commit.date))}</span></time>
+            <code className="history-cell row-meta"><span data-history-value={commit.id}>{commit.id.slice(0, 7)}</span></code>
           </button>;
         })}
         {repo.hasOlderCommits && <p className="panel-note">Showing the latest {repo.commits.length} commits.</p>}
+      </HistoryColumns>
     </div>
   </section>;
 }
@@ -613,8 +614,17 @@ function FileDiff({ path, file, conflict, onClose }: {
   </section>;
 }
 
-function Patch({ load, wholeFile }: { load: () => Promise<string>; wholeFile: boolean }) {
-  const [patch, setPatch] = useState<string>();
+function ImageVersion({ label, source }: { label: string; source: string }) {
+  const [failed, setFailed] = useState(false);
+  return <figure>
+    <figcaption>{label}</figcaption>
+    {failed ? <p className="panel-note">Image preview unavailable.</p>
+      : <img src={source} alt={`${label} image`} onError={() => setFailed(true)} />}
+  </figure>;
+}
+
+function Patch({ load, wholeFile }: { load: () => Promise<FileDiff>; wholeFile: boolean }) {
+  const [patch, setPatch] = useState<FileDiff>();
   const [error, setError] = useState('');
   const [lineLimit, setLineLimit] = useState(5_000);
   useEffect(() => {
@@ -627,6 +637,10 @@ function Patch({ load, wholeFile }: { load: () => Promise<string>; wholeFile: bo
 
   if (error) return <p className="panel-note error" role="alert">{error}</p>;
   if (!patch) return <p className="panel-note">{patch === undefined ? 'Loading diff…' : 'No patch to display.'}</p>;
+  if (typeof patch !== 'string') return <div className="image-diff">
+    {patch.before && <ImageVersion label="Before" source={patch.before} />}
+    {patch.after && <ImageVersion label="After" source={patch.after} />}
+  </div>;
   // ponytail: render large whole-file diffs in batches so opening one stays responsive.
   const characterLimit = wholeFile ? patch.length : 500_000;
   const lines = patch.slice(0, characterLimit).replace(/\n$/, '').split('\n', lineLimit + 1);

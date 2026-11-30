@@ -1,3 +1,5 @@
+export type FileDiff = string | { before?: string; after?: string };
+
 export type Commit = {
   id: string;
   parents: string[];
@@ -84,15 +86,15 @@ export type Titan = {
   findCommitsByMessage: (repository: string, query: string) => Promise<Commit[]>;
   trackedFiles: (repository: string) => Promise<string[]>;
   fileHistory: (repository: string, file: string, start?: string) => Promise<FileHistoryEntry[]>;
-  fileHistoryDiff: (repository: string, file: string, commitId: string, wholeFile?: boolean, start?: string) => Promise<string>;
+  fileHistoryDiff: (repository: string, file: string, commitId: string, wholeFile?: boolean, start?: string) => Promise<FileDiff>;
   fileMenu: (repository: string, file: string, start?: string) => Promise<void>;
   onFileHistory: (listener: (repository: string, file: string, start?: string) => void) => () => void;
-  diff: (repository: string, id: string, fileIndex: number, wholeFile?: boolean) => Promise<string>;
+  diff: (repository: string, id: string, fileIndex: number, wholeFile?: boolean) => Promise<FileDiff>;
   changes: (repository: string, manual?: boolean) => Promise<LocalChanges>;
   localLineStats: (repository: string) => Promise<LocalLineStats>;
   conflict: (repository: string, path: string) => Promise<ConflictDetails>;
   resolveConflict: (repository: string, path: string, version: string, resolution: ConflictResolution) => Promise<void>;
-  localDiff: (repository: string, group: ChangeGroup, path: string, wholeFile?: boolean) => Promise<string>;
+  localDiff: (repository: string, group: ChangeGroup, path: string, wholeFile?: boolean) => Promise<FileDiff>;
   setStaged: (repository: string, group: ChangeGroup, path: string) => Promise<void>;
   stageAll: (repository: string) => Promise<void>;
   unstageAll: (repository: string) => Promise<void>;
@@ -115,7 +117,7 @@ export type Titan = {
   onRemoveStash: (listener: (repository: string, selector: string, id: string) => void) => () => void;
   stash: (repository: string, action: StashAction) => Promise<StashUpdate>;
   stashDetails: (repository: string, id: string) => Promise<StashDetails>;
-  stashDiff: (repository: string, id: string, group: StashGroup, index: number, wholeFile?: boolean) => Promise<string>;
+  stashDiff: (repository: string, id: string, group: StashGroup, index: number, wholeFile?: boolean) => Promise<FileDiff>;
 };
 
 declare global {

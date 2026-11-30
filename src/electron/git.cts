@@ -1,10 +1,11 @@
-import { appendFile, chmod, lstat, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:path';
+import { constants } from 'node:fs';
+import { appendFile, chmod, lstat, mkdtemp, open, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { scanConflictBlocks } from '../conflicts.js';
-import { exec } from './commands.cjs';
+import { exec, withCommandHistory } from './commands.cjs';
 import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
-import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, FileHistoryEntry, LocalChanges, LocalLineStats, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
+import type { ChangedFile, ChangeGroup, Commit, CommitDetails, ConflictDetails, ConflictResolution, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
 
 const historyLimit = 300;
 const squashSourceTrailer = 'Git-Titan-Squash-Source';
@@ -15,7 +16,7 @@ const logOptions = ['--no-show-signature', '--no-notes', '--no-decorate', '--enc
 
 async function git(folder: string, args: string[], options: {
   onExitOne?: 'empty' | 'diff'; input?: string; timeout?: number; network?: boolean; literalPathspecs?: boolean;
-  locale?: 'C';
+  locale?: 'C'; encoding?: 'latin1';
 } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^GIT_/i.test(key) || (options.network && /^GIT_(?:ASKPASS|SSH|SSH_COMMAND|SSH_VARIANT)$/i.test(key)),
@@ -30,7 +31,7 @@ async function git(folder: string, args: string[], options: {
       ...(options.locale ? [`LC_ALL=${options.locale}`] : []), 'git', ...gitArgs]) : gitArgs;
     const gitProcess = exec(wsl ? 'wsl.exe' : 'git', command, {
       env, windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout: options.timeout ?? 20_000,
-    });
+    }, options.encoding);
     const input = gitProcess.child.stdin;
     if (options.input !== undefined && input) {
       // The Git process reports the underlying failure if it exits before reading the message.
@@ -293,7 +294,56 @@ async function addUnchangedContent(path: string, patch: string, blob: string) {
     + (text.endsWith('\n') ? '' : '\\ No newline at end of file\n');
 }
 
-async function filePatch(path: string, revisions: string[], file: ChangedFile, wholeFile?: boolean) {
+const imageLimit = 8 * 1024 * 1024;
+const imageTypes = new Map([
+  ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'], ['.webp', 'image/webp'], ['.avif', 'image/avif'],
+  ['.bmp', 'image/bmp'], ['.ico', 'image/x-icon'], ['.svg', 'image/svg+xml'],
+]);
+
+async function imageSource(file: string, read: () => Promise<Buffer | undefined>) {
+  const type = imageTypes.get(extname(file).toLowerCase());
+  if (!type) return;
+  const bytes = await read().catch(() => undefined);
+  if (bytes?.length) return `data:${type};base64,${bytes.toString('base64')}`;
+}
+
+function snapshotImage(path: string, file: string, revision: string) {
+  return imageSource(file, () => withCommandHistory(false, async () => {
+    const contents = await git(path, ['cat-file', 'blob', `${revision}:${file}`], { encoding: 'latin1' });
+    return Buffer.from(contents, 'latin1');
+  }));
+}
+
+function workingImage(path: string, file: string) {
+  return imageSource(file, async () => {
+    const target = await safeWorktreeFile(path, file);
+    if (!target) return;
+    const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > imageLimit) return;
+      const bytes = Buffer.alloc(info.size);
+      let offset = 0;
+      while (offset < bytes.length) {
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (!bytesRead) return;
+        offset += bytesRead;
+      }
+      return bytes;
+    } finally {
+      await handle.close();
+    }
+  });
+}
+
+async function filePatch(path: string, revisions: string[], file: ChangedFile, wholeFile?: boolean): Promise<FileDiff> {
+  const [base, revision] = revisions;
+  const [before, after] = await Promise.all([
+    base !== '--root' && file.status !== 'A' ? snapshotImage(path, file.previousPath ?? file.path, base) : undefined,
+    file.status !== 'D' ? snapshotImage(path, file.path, revision) : undefined,
+  ]);
+  if (before || after) return { before, after };
   const patch = await git(path, [
     'diff-tree', '-r', '--no-commit-id', '-p', '-M', ...patchOptions(wholeFile), '--submodule=short',
     ...revisions, '--', ...(file.previousPath ? [file.previousPath] : []), file.path,
@@ -354,8 +404,14 @@ export async function getLocalChanges(path: string): Promise<LocalChanges> {
   return changes;
 }
 
-export async function getLocalDiff(path: string, group: ChangeGroup, filePath: string, wholeFile?: boolean) {
+export async function getLocalDiff(path: string, group: ChangeGroup, filePath: string, wholeFile?: boolean): Promise<FileDiff> {
   const file = await findLocalFile(path, group, filePath);
+  const staged = group === 'staged';
+  const [before, after] = await Promise.all([
+    file.status !== 'A' && file.status !== '?' ? snapshotImage(path, file.previousPath ?? file.path, staged ? 'HEAD' : ':0') : undefined,
+    file.status === 'D' ? undefined : staged ? snapshotImage(path, file.path, ':0') : workingImage(path, file.path),
+  ]);
+  if (before || after) return { before, after };
   const options = ['diff', ...patchOptions(wholeFile)];
   if (file.status === '?') return git(path, [...options, '--no-index', '--', '/dev/null', `./${file.path}`], { onExitOne: 'diff' });
   const patch = await git(path, [
@@ -427,7 +483,7 @@ async function conflictEntries(path: string, file: string) {
   };
 }
 
-async function workingConflictText(path: string, file: string) {
+async function safeWorktreeFile(path: string, file: string) {
   const wsl = wslLocation(path);
   if (wsl && /[\\:*?"<>|]/.test(file)) return;
   const root = await realpath(path);
@@ -440,6 +496,12 @@ async function workingConflictText(path: string, file: string) {
   const inside = linuxRoot && linuxParent ? posix.relative(linuxRoot.path, linuxParent.path) : relative(root, parent);
   if (inside === '..' || inside.startsWith(wsl ? '../' : `..${sep}`) || isAbsolute(inside)) return;
   const target = join(parent, basename(worktree));
+  return (await lstat(target).catch(() => undefined))?.isFile() ? target : undefined;
+}
+
+async function workingConflictText(path: string, file: string) {
+  const target = await safeWorktreeFile(path, file);
+  if (!target) return;
   const info = await lstat(target).catch(() => undefined);
   if (!info?.isFile() || info.size > conflictTextLimit) return;
   const text = await readFile(target, 'utf8');

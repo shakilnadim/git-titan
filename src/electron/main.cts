@@ -10,6 +10,7 @@ import type { ChangeGroup, Commit, CommitDetails, ConflictResolution, FileHistor
 
 const page = 'titan://app/index.html';
 const dist = join(__dirname, '../../dist');
+const icon = join(dist, 'assets/git-titan.png');
 let window: BrowserWindow | null = null;
 let session: TabSession = { tabs: [], activePath: null };
 let restoring: Promise<void> | undefined;
@@ -124,7 +125,7 @@ async function restoreSession() {
 function createWindow() {
   const next = new BrowserWindow({
     title: 'Git Titan', width: 1420, height: 900, minWidth: 900, minHeight: 580,
-    backgroundColor: '#101317', autoHideMenuBar: true,
+    backgroundColor: '#101317', autoHideMenuBar: true, icon,
     webPreferences: { preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   window = next;
@@ -138,6 +139,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  app.dock?.setIcon(join(dist, 'assets/git-titan-macos.png'));
   protocol.handle('titan', (request) => {
     const url = new URL(request.url);
     if (url.host !== 'app' || !/^\/(?:index\.html|assets\/[\w.-]+)$/.test(url.pathname)) {

@@ -19,9 +19,20 @@ const split = {
 };
 type ListPane = keyof typeof listPanes;
 type Pane = keyof typeof split | ListPane;
-type PaneSizes = Partial<Record<Pane, number>>;
-const panes = [...Object.keys(split), ...Object.keys(listPanes)] as Pane[];
-const PaneLayout = createContext({ sizes: {} as PaneSizes, save: (_pane: Pane, _size: number) => {} });
+const historyColumns = {
+  'history-graph': { label: 'Graph', min: 36 },
+  'history-commit': { label: 'Commit', min: 44 },
+  'history-author': { label: 'Author', min: 42 },
+  'history-date': { label: 'Date', min: 32 },
+  'history-sha': { label: 'SHA', min: 30 },
+};
+type HistoryColumn = keyof typeof historyColumns;
+type LayoutItem = Pane | HistoryColumn;
+type PaneSizes = Partial<Record<LayoutItem, number>>;
+const columnKeys = Object.keys(historyColumns) as HistoryColumn[];
+const columnMinimums = columnKeys.map(column => historyColumns[column].min);
+const panes = [...Object.keys(split), ...Object.keys(listPanes), ...columnKeys] as LayoutItem[];
+const PaneLayout = createContext({ sizes: {} as PaneSizes, save: (_pane: LayoutItem, _size: number) => {} });
 
 function isListPane(pane: Pane): pane is ListPane {
   return Object.hasOwn(listPanes, pane);
@@ -47,7 +58,7 @@ export function PaneLayoutProvider({ children }: { children: ReactNode }) {
   const [sizes, setSizes] = useState(readSizes);
   const current = useRef(sizes);
 
-  function save(pane: Pane, size: number) {
+  function save(pane: LayoutItem, size: number) {
     const next = { ...current.current, [pane]: size };
     current.current = next;
     setSizes(next);
@@ -67,6 +78,197 @@ export function PaneLayoutProvider({ children }: { children: ReactNode }) {
   } as CSSProperties;
 
   return <PaneLayout.Provider value={{ sizes, save }}><main className="shell" style={style}>{children}</main></PaneLayout.Provider>;
+}
+
+export function HistoryColumns({ repository, graphWidth, children }: {
+  repository: string;
+  graphWidth: number;
+  children: ReactNode;
+}) {
+  const { sizes } = useContext(PaneLayout);
+  const key = `git-titan.history-columns:${repository}`;
+  const [savedWidths, setSavedWidths] = useState<PaneSizes>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
+      return saved ?? sizes;
+    } catch {
+      return sizes;
+    }
+  });
+  const container = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLDivElement>(null);
+  const scrollbars = useRef<HTMLDivElement>(null);
+  function availableWidth() {
+    const style = getComputedStyle(header.current!);
+    return Math.max(0, Math.floor(header.current!.getBoundingClientRect().width - parseFloat(style.paddingRight) -
+      parseFloat(style.columnGap) * (columnKeys.length - 1)));
+  }
+
+  function displayWidths(widths: number[]) {
+    container.current!.style.setProperty('--history-tracks', widths.map(width => `${width}px`).join(' '));
+  }
+
+  function currentWidths() {
+    return Array.from(header.current!.children, cell => cell.getBoundingClientRect().width);
+  }
+
+  function resizeColumn(index: number, width: number, baseline: number[], persist = false) {
+    const available = availableWidth();
+    const requested = [...baseline];
+    const reserved = baseline.reduce((sum, size, i) =>
+      sum + (i < index ? size : i > index ? columnMinimums[i] : 0), 0);
+    requested[index] = Math.max(columnMinimums[index], Math.min(available - reserved, Math.round(width)));
+    const rightColumns = columnKeys.map((_, i) => i).slice(index + 1);
+    const widths = fitHistoryWidths(requested, available, rightColumns);
+    displayWidths(widths);
+    if (persist) {
+      const next = Object.fromEntries(columnKeys.map((column, i) => [column, widths[i]]));
+      setSavedWidths(next);
+      try {
+        localStorage.setItem(key, JSON.stringify(next));
+      } catch {
+        // Keep the repository sizing for the current session.
+      }
+    }
+  }
+
+  useLayoutEffect(() => {
+    function fit() {
+      const available = availableWidth();
+      const defaults = [graphWidth, columnMinimums[1], Math.min(100, Math.max(54, window.innerWidth * 0.07)), 47, 54];
+      const widths = columnKeys.map((column, index) => {
+        const width = savedWidths[column];
+        return typeof width === 'number' && Number.isFinite(width) ? Math.max(columnMinimums[index], width) : defaults[index];
+      });
+      if (!Number.isFinite(savedWidths['history-commit'])) {
+        widths[1] = Math.max(columnMinimums[1], available - widths.reduce((sum, width, index) => index === 1 ? sum : sum + width, 0));
+      }
+      displayWidths(fitHistoryWidths(widths, available, [1, 0, 2, 3, 4]));
+    }
+
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(container.current!);
+    return () => observer.disconnect();
+  }, [graphWidth, savedWidths]);
+
+  useLayoutEffect(() => {
+    const history = container.current!;
+    const bars = Array.from(scrollbars.current!.children) as HTMLElement[];
+    const rows = history.querySelectorAll('.commit-row, .graph-work-row');
+    const contentWidths = bars.map(() => 0);
+    for (const row of rows) {
+      for (const [index, cell] of Array.from(row.children).entries()) {
+        const content = cell.firstElementChild;
+        if (content) contentWidths[index] = Math.max(contentWidths[index], Math.ceil(content.getBoundingClientRect().width));
+      }
+    }
+    for (const [index, bar] of bars.entries()) {
+      (bar.firstElementChild as HTMLElement).style.width = `${contentWidths[index]}px`;
+      history.style.setProperty(`--column-scroll-${index + 1}`, `${-bar.scrollLeft}px`);
+    }
+  }, [children]);
+
+  return <div className="history-columns" ref={container}
+    onPointerOver={(event) => {
+      if (event.target instanceof Element) updateHistoryTooltip(event.target.closest('[data-history-value]'));
+    }}
+    onPointerOut={(event) => {
+      if (!(event.target instanceof Element)) return;
+      const value = event.target.closest('[data-history-value]');
+      if (value && !(event.relatedTarget instanceof Node && value.contains(event.relatedTarget))) value.removeAttribute('title');
+    }}>
+    <div className="columns history-header" ref={header}>
+      {columnKeys.map((column, index) => <HistoryColumnHeader key={column} column={column}
+        currentWidths={currentWidths} resize={(width, baseline, persist) => resizeColumn(index, width, baseline, persist)} />)}
+    </div>
+    {children}
+    <div className="columns history-scrollbars" ref={scrollbars}>
+      {columnKeys.map((column, index) => <div key={column} className="history-column-scrollbar"
+        aria-label={`Scroll ${historyColumns[column].label} column horizontally`}
+        onScroll={(event) => {
+          container.current!.style.setProperty(`--column-scroll-${index + 1}`, `${-event.currentTarget.scrollLeft}px`);
+        }}><span /></div>)}
+    </div>
+  </div>;
+}
+
+function fitHistoryWidths(widths: number[], available: number, order: number[]) {
+  let excess = widths.reduce((sum, width) => sum + width, 0) - available;
+  for (const index of order) {
+    if (excess <= 0) break;
+    const reduction = Math.min(excess, widths[index] - columnMinimums[index]);
+    widths[index] -= reduction;
+    excess -= reduction;
+  }
+  if (excess > 0) {
+    const scale = available / (available + excess);
+    return widths.map(width => width * scale);
+  }
+  return widths;
+}
+
+function updateHistoryTooltip(value: Element | null) {
+  if (!(value instanceof HTMLElement)) return;
+  const cell = value.closest('.history-cell');
+  if (!(cell instanceof HTMLElement)) return;
+  const valueBounds = value.getBoundingClientRect();
+  const cellLeft = cell.getBoundingClientRect().left;
+  const clipped = value.scrollWidth > value.clientWidth || valueBounds.left < cellLeft - 0.5 ||
+    valueBounds.right > cellLeft + cell.clientWidth + 0.5;
+  if (clipped) value.title = value.dataset.historyValue || value.textContent || '';
+  else value.removeAttribute('title');
+}
+
+function HistoryColumnHeader({ column, currentWidths, resize }: {
+  column: HistoryColumn;
+  currentWidths: () => number[];
+  resize: (width: number, baseline: number[], persist?: boolean) => void;
+}) {
+  const cell = useRef<HTMLSpanElement>(null);
+  const drag = useRef<{ pointer: number; x: number; width: number; baseline: number[]; next?: number }>(null);
+  const { label, min } = historyColumns[column];
+  const [width, setWidth] = useState(min);
+
+  useLayoutEffect(() => {
+    const header = cell.current!;
+    const observer = new ResizeObserver(() => setWidth(Math.round(header.getBoundingClientRect().width)));
+    observer.observe(header);
+    return () => observer.disconnect();
+  }, []);
+
+  return <span ref={cell} className="history-column-heading">
+    {label}
+    <span className="pane-divider history-column-divider" role="separator" tabIndex={0}
+      aria-label={`Resize ${label} column`} aria-orientation="vertical" aria-valuemin={min}
+      aria-valuenow={width} aria-valuetext={`${width} pixels`}
+      onPointerDown={(event) => {
+        if (event.button !== 0 || drag.current) return;
+        drag.current = { pointer: event.pointerId, x: event.clientX, width: cell.current!.getBoundingClientRect().width, baseline: currentWidths() };
+        event.currentTarget.setPointerCapture(event.pointerId);
+      }}
+      onPointerMove={(event) => {
+        const active = drag.current;
+        if (!active || active.pointer !== event.pointerId) return;
+        active.next = Math.max(min, Math.round(active.width + event.clientX - active.x));
+        event.currentTarget.dataset.dragging = '';
+        resize(active.next, active.baseline);
+      }}
+      onLostPointerCapture={(event) => {
+        const active = drag.current;
+        if (!active || active.pointer !== event.pointerId) return;
+        drag.current = null;
+        delete event.currentTarget.dataset.dragging;
+        if (active.next !== undefined) resize(active.next, active.baseline, true);
+      }}
+      onKeyDown={(event) => {
+        const { key } = event;
+        if (key !== 'ArrowLeft' && key !== 'ArrowRight' && key !== 'Home') return;
+        event.preventDefault();
+        const current = cell.current!.getBoundingClientRect().width;
+        resize(key === 'Home' ? min : current + (key === 'ArrowLeft' ? -10 : 10), currentWidths(), true);
+      }} />
+  </span>;
 }
 
 export function ResizableList({ pane, children }: { pane: ListPane; children: ReactNode }) {

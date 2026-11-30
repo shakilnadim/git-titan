@@ -49,8 +49,8 @@ export async function recordRepositoryOpen<T extends { path: string }>(operation
   }
 }
 
-export function exec(executable: string, args: string[], options: ExecFileOptions) {
-  const child = execFileAsync(executable, args, { ...options, encoding: 'utf8' });
+export function exec(executable: string, args: string[], options: ExecFileOptions, encoding: 'utf8' | 'latin1' = 'utf8') {
+  const child = execFileAsync(executable, args, { ...options, encoding });
   const scope = commandScope.getStore();
   if (!scope) return child;
 
