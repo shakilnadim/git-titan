@@ -1,4 +1,5 @@
-export type FileDiff = string | { before?: string; after?: string };
+export type TextDiffHunk = { start: number; end: number; header: string; text: string };
+export type FileDiff = string | { before?: string; after?: string } | { text: string; hunks: TextDiffHunk[] };
 
 export type Commit = {
   id: string;
@@ -33,7 +34,7 @@ export type ChangedFile = { status: string; path: string; previousPath?: string 
 export type FileHistoryEntry = { commit: Commit; file: ChangedFile };
 export type ChangeGroup = 'staged' | 'unstaged';
 export type DiscardFileTarget = { group: ChangeGroup; file: ChangedFile; version: string };
-export type DiscardHunkTarget = { group: ChangeGroup; path: string; hunk: string };
+export type DiscardHunkTarget = { group: ChangeGroup; path: string; hunk: string; lineOffsets?: number[] };
 export type CommitOperation = 'revert' | 'cherry-pick';
 export type PendingCommitOperation = { operation: CommitOperation; id: string };
 export type CommitOperationAction = { kind: 'start'; operation: CommitOperation; id: string; branch: string; head: string; mainline?: number }

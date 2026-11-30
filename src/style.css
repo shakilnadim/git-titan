@@ -375,8 +375,13 @@ button.reference[data-merge-target] { background: var(--selection); box-shadow: 
 .patch .addition { color: #b3e5b7; background: #1c342a; }
 .patch .deletion { color: #f4b2b3; background: #392529; }
 .patch .hunk { color: #bbd2fb; background: #222f47; }
-.patch .hunk-controls { display: flex; align-items: center; gap: 9px; }
-.patch .discard-hunk { position: sticky; inset-inline-end: 9px; flex: none; margin-block: 2px; margin-inline-start: auto; padding-block: 1px; font-family: system-ui, sans-serif; }
+.patch:has(.hunk-controls) { container-type: inline-size; }
+.patch .hunk-controls { position: sticky; inset-inline-start: 0; display: flex; grid-column: 1 / -1; inline-size: 100cqi; align-items: center; justify-content: space-between; gap: 9px; padding-inline-end: 9px; }
+.hunk-controls > .patch-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.patch .discard-hunk { flex: none; margin-block: 2px; padding-block: 1px; font-family: system-ui, sans-serif; }
+.patch-line-select { display: inline-grid; place-items: center; width: 15px; height: 1em; margin-inline-end: 5px; vertical-align: middle; }
+.patch-line-select input { width: 12px; height: 12px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.patch-row[data-selected] .patch-text { box-shadow: inset 2px 0 currentColor; }
 .conflict-indicator { padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--selection); color: var(--accent); font-size: 12px; }
 .conflict-indicator.unresolved, .conflict-heading, .conflict-heading > span { color: #ffd38b; background: #362b20; }
 .action-button.abort-merge, .action-button.abort-operation, :is(.open-button, .refresh-changes, .staging-button).danger-button { color: #ffc3c5; background: #3d282d; border-color: #684149; white-space: nowrap; }

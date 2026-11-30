@@ -3,7 +3,7 @@ import { appendFile, chmod, lstat, mkdtemp, open, readFile, realpath, rename, rm
 import { basename, dirname, extname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { scanConflictBlocks } from '../conflicts.js';
-import { parseTextHunks } from '../diff-hunks.js';
+import { keepSelectedHunkChanges, locateWholeFileHunks, parseTextHunks } from '../diff-hunks.js';
 import { exec, withCommandHistory } from './commands.cjs';
 import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
 import type { ChangedFile, ChangeGroup, Commit, CommitDetails, CommitOperation, ConflictDetails, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
@@ -435,9 +435,14 @@ export async function getLocalDiff(path: string, group: ChangeGroup, filePath: s
     file.status === 'D' ? undefined : staged ? snapshotImage(path, file.path, ':0') : workingImage(path, file.path),
   ]);
   if (before || after) return { before, after };
-  const patch = await localTextPatch(path, file, staged, wholeFile);
+  const [patch, changes] = await Promise.all([
+    localTextPatch(path, file, staged, wholeFile),
+    wholeFile === true && file.status === 'M' ? localTextPatch(path, file, staged) : undefined,
+  ]);
+  if (wholeFile !== true) return patch;
   const indexPath = group === 'unstaged' ? file.previousPath ?? file.path : file.path;
-  return wholeFile === true ? addUnchangedContent(path, patch, `:0:${indexPath}`) : patch;
+  const text = await addUnchangedContent(path, patch, `:0:${indexPath}`);
+  return changes === undefined ? text : { text, hunks: locateWholeFileHunks(text, changes) };
 }
 
 function localTextPatch(path: string, file: ChangedFile, staged: boolean, wholeFile?: boolean) {
@@ -695,7 +700,7 @@ export async function discardHunk(path: string, target: DiscardHunkTarget) {
     typeof target.path !== 'string' || typeof target.hunk !== 'string' || !target.hunk) {
     throw new Error('Choose a hunk from a local file diff.');
   }
-  const { group, path: filePath, hunk } = target;
+  const { group, path: filePath, hunk, lineOffsets } = target;
   const changes = await getLocalChanges(path);
   const file = changes[group].find((change) => change.path === filePath && change.status === 'M');
   if (!file || changes.unstaged.some((change) => change.path === filePath && change.status === 'U')) {
@@ -708,11 +713,13 @@ export async function discardHunk(path: string, target: DiscardHunkTarget) {
   const patch = parseTextHunks(await localTextPatch(path, file, staged));
   const match = patch?.hunks.find(({ text }) => text === hunk);
   if (!patch || !match) throw new Error('This hunk has changed. Review the current diff and try again.');
+  if (lineOffsets !== undefined && !Array.isArray(lineOffsets)) throw new Error('Choose added or removed lines from this hunk.');
+  const selectedPatch = lineOffsets === undefined ? match.text : keepSelectedHunkChanges(match.text, lineOffsets);
 
   // A preceding working-tree edit can leave stat data stale even when the contents match the index.
   if (staged) await git(path, ['add', '--refresh', '--', filePath]);
   await git(path, ['-c', 'apply.ignoreWhitespace=no', 'apply', '--reverse', '--unidiff-zero', '--whitespace=nowarn',
-    ...(staged ? ['--index'] : []), '-'], { input: patch.header + match.text, timeout: 120_000 });
+    ...(staged ? ['--index'] : []), '-'], { input: patch.header + selectedPatch, timeout: 120_000 });
 }
 
 export async function stageAll(path: string) {

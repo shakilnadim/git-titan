@@ -1892,7 +1892,7 @@ test('discard selected local changes from the file menu and diff', { timeout: 25
   write('other.txt', 'Clean');
   const original = Array.from({ length: 40 }, (_, index) => `Original line ${index + 1}`);
   original[31] = 'Wide context '.repeat(20).trimEnd();
-  const stagedHunks = original.with(1, 'Staged one').with(18, 'Staged two');
+  const stagedHunks = original.with(1, 'Staged one').with(2, 'Staged neighbor').with(18, 'Staged two');
   write('hunks.txt', original.join('\n'));
   git('add', '.');
   git('commit', '-qm', 'Initial');
@@ -1903,7 +1903,7 @@ test('discard selected local changes from the file menu and diff', { timeout: 25
   write('scratch.txt', 'New file');
   write('hunks.txt', stagedHunks.join('\n'));
   git('add', 'hunks.txt');
-  write('hunks.txt', stagedHunks.with(30, 'Working one').with(38, 'Working two').join('\n'));
+  write('hunks.txt', stagedHunks.with(29, 'Working neighbor').with(30, 'Working one').with(38, 'Working two').join('\n'));
 
   const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
   try {
@@ -1969,20 +1969,43 @@ test('discard selected local changes from the file menu and diff', { timeout: 25
     const hunkButtons = diff.getByRole('button', { name: 'Discard Hunk', exact: true });
     const hunkDialog = page.getByRole('dialog', { name: 'Discard Hunk?' });
     const confirmHunk = hunkDialog.getByRole('button', { name: 'Discard Hunk', exact: true });
+    const discardLines = diff.getByRole('button', { name: 'Discard Selected Lines', exact: true });
+    const linesDialog = page.getByRole('dialog', { name: 'Discard Selected Lines?' });
+    const confirmLines = linesDialog.getByRole('button', { name: 'Discard Selected Lines', exact: true });
     await file(unstaged, 'hunks.txt').click();
     await hunkButtons.nth(1).waitFor();
     const placement = await hunkButtons.first().evaluate((button) => {
       const patch = button.closest('.patch');
       return {
+        directlyAboveChange: button.parentElement.nextElementSibling.matches('.patch-row.addition, .patch-row.deletion'),
+        headerBesideButton: button.previousElementSibling.textContent.startsWith('@@ '),
         overflows: patch.scrollWidth > patch.clientWidth,
         rightGap: patch.getBoundingClientRect().left + patch.clientWidth - button.getBoundingClientRect().right,
       };
     });
+    assert.equal(placement.directlyAboveChange, true);
+    assert.equal(placement.headerBesideButton, true);
     assert.equal(placement.overflows, true);
     assert.ok(placement.rightGap >= 0 && placement.rightGap <= 12, `button right gap was ${placement.rightGap}px`);
     await hunkButtons.first().click();
     await hunkDialog.getByRole('button', { name: 'Cancel' }).click();
     assert.match(read('hunks.txt'), /Working one/);
+
+    await diff.getByRole('button', { name: 'Show whole file', exact: true }).click();
+    await diff.getByLabel('Whole-file diff', { exact: true }).getByText('Original line 10', { exact: true }).waitFor();
+    assert.equal(await discardFromDiff.isVisible(), true);
+    await hunkButtons.nth(1).waitFor();
+    await diff.getByRole('checkbox', { name: 'Select removed line 30', exact: true }).check();
+    await diff.getByRole('checkbox', { name: 'Select added line 30', exact: true }).check();
+    await discardLines.click();
+    await linesDialog.getByRole('button', { name: 'Cancel' }).click();
+    assert.match(read('hunks.txt'), /Working neighbor/);
+    await discardLines.click();
+    await confirmLines.click();
+    await diff.getByText('+Working neighbor', { exact: true }).waitFor({ state: 'hidden' });
+    await hunkButtons.nth(1).waitFor();
+    assert.equal(read('hunks.txt'), stagedHunks.with(30, 'Working one').with(38, 'Working two').join('\n'));
+    assert.equal(git('show', ':hunks.txt'), stagedHunks.join('\n'));
 
     await hunkButtons.first().click();
     await confirmHunk.click();
@@ -1995,10 +2018,21 @@ test('discard selected local changes from the file menu and diff', { timeout: 25
     await confirmHunk.click();
     await file(unstaged, 'hunks.txt').waitFor({ state: 'hidden' });
     await file(staged, 'hunks.txt').click();
+    await diff.getByRole('button', { name: 'Show whole file', exact: true }).click();
     await hunkButtons.nth(1).waitFor();
+    await diff.getByRole('checkbox', { name: 'Select removed line 2', exact: true }).check();
+    await diff.getByRole('checkbox', { name: 'Select added line 2', exact: true }).check();
+    await discardLines.click();
+    await confirmLines.click();
+    await diff.getByText('+Staged one', { exact: true }).waitFor({ state: 'hidden' });
+    await hunkButtons.nth(1).waitFor();
+    const partial = stagedHunks.with(1, original[1]).join('\n');
+    assert.equal(read('hunks.txt'), partial);
+    assert.equal(git('show', ':hunks.txt'), partial);
+
     await hunkButtons.first().click();
     await confirmHunk.click();
-    await diff.getByText('+Staged one', { exact: true }).waitFor({ state: 'hidden' });
+    await diff.getByText('+Staged neighbor', { exact: true }).waitFor({ state: 'hidden' });
     await diff.getByText('+Staged two', { exact: true }).waitFor();
     const remaining = original.with(18, 'Staged two').join('\n');
     assert.equal(read('hunks.txt'), remaining);
