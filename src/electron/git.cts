@@ -1,11 +1,12 @@
 import { constants } from 'node:fs';
-import { appendFile, chmod, lstat, mkdtemp, open, readFile, realpath, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, lstat, mkdtemp, open, readFile, realpath, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { scanConflictBlocks } from '../conflicts.js';
+import { parseTextHunks } from '../diff-hunks.js';
 import { exec, withCommandHistory } from './commands.cjs';
 import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
-import type { ChangedFile, ChangeGroup, Commit, CommitDetails, CommitOperation, ConflictDetails, ConflictResolution, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
+import type { ChangedFile, ChangeGroup, Commit, CommitDetails, CommitOperation, ConflictDetails, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
 
 const historyLimit = 300;
 const squashSourceTrailer = 'Git-Titan-Squash-Source';
@@ -434,14 +435,18 @@ export async function getLocalDiff(path: string, group: ChangeGroup, filePath: s
     file.status === 'D' ? undefined : staged ? snapshotImage(path, file.path, ':0') : workingImage(path, file.path),
   ]);
   if (before || after) return { before, after };
-  const options = ['diff', ...patchOptions(wholeFile)];
-  if (file.status === '?') return git(path, [...options, '--no-index', '--', '/dev/null', `./${file.path}`], { onExitOne: 'diff' });
-  const patch = await git(path, [
-    ...options, '--submodule=short', '--ignore-submodules=none', '-M', ...(group === 'staged' ? ['--cached'] : []),
-    '--', ...(file.previousPath ? [file.previousPath] : []), file.path,
-  ]);
+  const patch = await localTextPatch(path, file, staged, wholeFile);
   const indexPath = group === 'unstaged' ? file.previousPath ?? file.path : file.path;
   return wholeFile === true ? addUnchangedContent(path, patch, `:0:${indexPath}`) : patch;
+}
+
+function localTextPatch(path: string, file: ChangedFile, staged: boolean, wholeFile?: boolean) {
+  const options = ['diff', ...patchOptions(wholeFile), '--src-prefix=a/', '--dst-prefix=b/'];
+  if (file.status === '?') return git(path, [...options, '--no-index', '--', '/dev/null', `./${file.path}`], { onExitOne: 'diff' });
+  return git(path, [
+    ...options, '--submodule=short', '--ignore-submodules=none', '-M', ...(staged ? ['--cached'] : []),
+    '--', ...(file.previousPath ? [file.previousPath] : []), file.path,
+  ]);
 }
 
 function addNumstat(output: string, totals: LocalLineStats, conflicts: ReadonlySet<string>) {
@@ -505,7 +510,7 @@ async function conflictEntries(path: string, file: string) {
   };
 }
 
-async function safeWorktreeFile(path: string, file: string) {
+async function safeWorktreePath(path: string, file: string) {
   const wsl = wslLocation(path);
   if (wsl && /[\\:*?"<>|]/.test(file)) return;
   const root = await realpath(path);
@@ -517,7 +522,12 @@ async function safeWorktreeFile(path: string, file: string) {
   if (wsl && (!linuxRoot || !linuxParent || linuxRoot.distro.toLowerCase() !== linuxParent.distro.toLowerCase())) return;
   const inside = linuxRoot && linuxParent ? posix.relative(linuxRoot.path, linuxParent.path) : relative(root, parent);
   if (inside === '..' || inside.startsWith(wsl ? '../' : `..${sep}`) || isAbsolute(inside)) return;
-  const target = join(parent, basename(worktree));
+  return join(parent, basename(worktree));
+}
+
+async function safeWorktreeFile(path: string, file: string) {
+  const target = await safeWorktreePath(path, file);
+  if (!target) return;
   return (await lstat(target).catch(() => undefined))?.isFile() ? target : undefined;
 }
 
@@ -615,6 +625,94 @@ export async function setStaged(path: string, group: ChangeGroup, filePath: stri
 
 function stagingPaths(file: ChangedFile) {
   return file.status === 'R' && file.previousPath ? [file.previousPath, file.path] : [file.path];
+}
+
+async function discardState(path: string, group: ChangeGroup, filePath: string) {
+  if ((group !== 'staged' && group !== 'unstaged') || typeof filePath !== 'string') throw new Error('Choose a local file change.');
+  const changes = await getLocalChanges(path);
+  const file = changes[group].find((change) => change.path === filePath);
+  if (!file) throw new Error('This file has changed. Refresh Local Changes and try again.');
+  const paths = stagingPaths(file);
+  if (changes.unstaged.some((change) => change.status === 'U' && paths.includes(change.path))) {
+    throw new Error('Open the conflict resolver to review this file.');
+  }
+  if (group === 'staged' && changes.staged.some((change) => paths.some((file) =>
+    change.path.startsWith(`${file}/`) || change.previousPath?.startsWith(`${file}/`)))) {
+    throw new Error('This change also affects files inside a directory. Review those changes separately.');
+  }
+  const [index, head, working] = await Promise.all([
+    git(path, ['ls-files', '--stage', '-z', '--', ...paths]),
+    group === 'staged' ? git(path, ['rev-parse', '--verify', '--quiet', 'HEAD'], { onExitOne: 'empty' }) : '',
+    Promise.all(paths.map(async (file) => {
+      const info = await lstat(join(path, file), { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (!info) return null;
+      if (!info.isFile() && !info.isSymbolicLink()) throw new Error('Discard applies to individual files. Review directories and submodules separately.');
+      return [info.dev, info.ino, info.mode, info.size, info.mtimeNs, info.ctimeNs].map(String);
+    })),
+  ]);
+  const records = index.split('\0').filter(Boolean);
+  if (records.some((record) => record.startsWith('160000 '))) throw new Error('Manage changes to the submodule from its repository.');
+  if (records.some((record) => !paths.includes(record.slice(record.indexOf('\t') + 1)))) {
+    throw new Error('This change also affects files inside a directory. Review those changes separately.');
+  }
+  const version = JSON.stringify([file.status, paths, index, head, working]);
+  return { file, paths, head: head.trim(), version };
+}
+
+export async function prepareDiscardFile(path: string, group: ChangeGroup, filePath: string): Promise<DiscardFileTarget> {
+  const { file, version } = await discardState(path, group, filePath);
+  return { group, file, version };
+}
+
+export async function discardFile(path: string, target: DiscardFileTarget) {
+  const { file, paths, head, version } = await discardState(path, target?.group, target?.file?.path);
+  if (version !== target.version) throw new Error('This file changed after you opened the confirmation. Review it and try again.');
+  if (file.status === '?') {
+    const worktreeFile = await safeWorktreePath(path, file.path);
+    if (!worktreeFile) throw new Error('Could not locate the untracked file inside this repository.');
+    await unlink(worktreeFile);
+    return;
+  }
+  const restore = ['restore', '--no-recurse-submodules', '--worktree'];
+  const options = { timeout: 120_000 };
+  // Unstaged additions and rename destinations can have an intent-to-add index entry.
+  const intentToAdd = target.group === 'unstaged' && ['A', 'R', 'C'].includes(file.status);
+  if (intentToAdd && file.status === 'R' && file.previousPath) {
+    await git(path, [...restore, '--', file.previousPath], options);
+  }
+  if (target.group === 'staged' || intentToAdd) {
+    const source = head || (await git(path, ['hash-object', '-t', 'tree', '--stdin'], { input: '' })).trim();
+    await git(path, [...restore, '--staged', `--source=${source}`, '--', ...(intentToAdd ? [file.path] : paths)], options);
+  } else {
+    await git(path, [...restore, '--', ...paths], options);
+  }
+}
+
+export async function discardHunk(path: string, target: DiscardHunkTarget) {
+  if ((target?.group !== 'staged' && target?.group !== 'unstaged') ||
+    typeof target.path !== 'string' || typeof target.hunk !== 'string' || !target.hunk) {
+    throw new Error('Choose a hunk from a local file diff.');
+  }
+  const { group, path: filePath, hunk } = target;
+  const changes = await getLocalChanges(path);
+  const file = changes[group].find((change) => change.path === filePath && change.status === 'M');
+  if (!file || changes.unstaged.some((change) => change.path === filePath && change.status === 'U')) {
+    throw new Error('This hunk is no longer in the local diff. Review the current changes and try again.');
+  }
+  const staged = group === 'staged';
+  if (staged && changes.unstaged.some((change) => change.path === filePath || change.previousPath === filePath)) {
+    throw new Error('This file also has unstaged changes. Review them before discarding a staged hunk.');
+  }
+  const patch = parseTextHunks(await localTextPatch(path, file, staged));
+  const match = patch?.hunks.find(({ text }) => text === hunk);
+  if (!patch || !match) throw new Error('This hunk has changed. Review the current diff and try again.');
+
+  // A preceding working-tree edit can leave stat data stale even when the contents match the index.
+  if (staged) await git(path, ['add', '--refresh', '--', filePath]);
+  await git(path, ['-c', 'apply.ignoreWhitespace=no', 'apply', '--reverse', '--unidiff-zero', '--whitespace=nowarn',
+    ...(staged ? ['--index'] : []), '-'], { input: patch.header + match.text, timeout: 120_000 });
 }
 
 export async function stageAll(path: string) {

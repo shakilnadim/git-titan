@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, applyCommitOperation, createCommit, deleteLocalBranch, deleteRemoteBranch, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
-import type { ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
+import { abortMerge, applyCommitOperation, createCommit, deleteLocalBranch, deleteRemoteBranch, discardFile, discardHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardFile, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import type { ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
 const dist = join(__dirname, '../../dist');
@@ -298,14 +298,20 @@ app.whenReady().then(() => {
       id: 'copy-commit-sha', label: 'Copy commit SHA', click: () => clipboard.writeText(commit.id),
     }]).popup({ window: owner });
   });
-  ipcMain.handle('repo:file-menu', (event, path: string, file: unknown, start?: string) => {
+  ipcMain.handle('repo:file-menu', (event, path: string, file: unknown, start?: string, local?: { group: ChangeGroup; path: string }) => {
     const owner = requireWindow(event);
     requireRepository(event, path);
     if (typeof file !== 'string' || !file || file.includes('\0')) throw new Error('Choose a file to view its history.');
     if (start !== undefined) requireCommit(event, path, start);
-    Menu.buildFromTemplate([{ id: 'file-history', label: 'File history', click: () => {
+    const items: MenuItemConstructorOptions[] = [{ id: 'file-history', label: 'File history', click: () => {
       if (!owner.isDestroyed()) owner.webContents.send('repo:file-history-requested', path, file, start);
-    } }]).popup({ window: owner });
+    } }];
+    if (local && (local.group === 'staged' || local.group === 'unstaged') && typeof local.path === 'string') {
+      items.push({ id: 'discard-file', label: 'Discard changes…', click: () => {
+        if (!owner.isDestroyed()) owner.webContents.send('repo:discard-file-requested', path, local.group, local.path);
+      } });
+    }
+    Menu.buildFromTemplate(items).popup({ window: owner });
   });
 
   ipcMain.handle('repo:diff', async (event, path: string, id: string, index: number, wholeFile?: boolean) => {
@@ -348,6 +354,14 @@ app.whenReady().then(() => {
 
   ipcMain.handle('repo:stage-all', (event, path: string) => mutate(event, path, () => stageAll(path)));
   ipcMain.handle('repo:unstage-all', (event, path: string) => mutate(event, path, () => unstageAll(path)));
+  ipcMain.handle('repo:prepare-discard-file', (event, path: string, group: ChangeGroup, file: string) => {
+    requireRepository(event, path);
+    return withCommandHistory(false, () => prepareDiscardFile(path, group, file));
+  });
+  ipcMain.handle('repo:discard-file', (event, path: string, target: DiscardFileTarget) =>
+    mutate(event, path, () => discardFile(path, target)));
+  ipcMain.handle('repo:discard-hunk', (event, path: string, target: DiscardHunkTarget) =>
+    mutate(event, path, () => discardHunk(path, target)));
 
   ipcMain.handle('repo:commit', (event, path: string, message: string) => mutate(event, path, async () => {
     await createCommit(path, message);

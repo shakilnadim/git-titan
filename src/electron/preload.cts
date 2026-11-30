@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { CommandEntry, CommitOperation, Titan } from '../shared.js';
+import type { ChangeGroup, CommandEntry, CommitOperation, Titan } from '../shared.js';
 
 const titan: Titan = {
   isMac: process.platform === 'darwin',
@@ -31,12 +31,20 @@ const titan: Titan = {
   fileHistory: (path, file, start) => ipcRenderer.invoke('search:file-history', path, file, start),
   fileHistoryDiff: (path, file, id, wholeFile, start) => ipcRenderer.invoke('search:file-history-diff', path, file, id, wholeFile, start),
   fileHistoryCommitMenu: (path, file, id, start) => ipcRenderer.invoke('search:file-history-commit-menu', path, file, id, start),
-  fileMenu: (path, file, start) => ipcRenderer.invoke('repo:file-menu', path, file, start),
+  fileMenu: (path, file, start, local) => ipcRenderer.invoke('repo:file-menu', path, file, start, local),
   onFileHistory: (listener) => {
     const receive = (_event: Electron.IpcRendererEvent, path: string, file: string, start?: string) => listener(path, file, start);
     ipcRenderer.on('repo:file-history-requested', receive);
     return () => ipcRenderer.removeListener('repo:file-history-requested', receive);
   },
+  onDiscardFile: (listener) => {
+    const receive = (_event: Electron.IpcRendererEvent, path: string, group: ChangeGroup, file: string) => listener(path, group, file);
+    ipcRenderer.on('repo:discard-file-requested', receive);
+    return () => ipcRenderer.removeListener('repo:discard-file-requested', receive);
+  },
+  prepareDiscardFile: (path, group, file) => ipcRenderer.invoke('repo:prepare-discard-file', path, group, file),
+  discardFile: (path, target) => ipcRenderer.invoke('repo:discard-file', path, target),
+  discardHunk: (path, target) => ipcRenderer.invoke('repo:discard-hunk', path, target),
   diff: (path, id, fileIndex, wholeFile) => ipcRenderer.invoke('repo:diff', path, id, fileIndex, wholeFile),
   changes: (path, manual) => ipcRenderer.invoke('repo:changes', path, manual),
   localLineStats: (path) => ipcRenderer.invoke('repo:local-line-stats', path),

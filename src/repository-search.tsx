@@ -6,9 +6,14 @@ const modes = {
   message: { label: 'Commit messages', placeholder: 'Text in a commit message', action: 'Search', shortcut: '2' },
   history: { label: 'File history', placeholder: 'File name or repository-relative path', action: 'Open history', shortcut: '3' },
 };
-type Mode = keyof typeof modes;
-const modeKeys = Object.keys(modes) as Mode[];
+export type SearchMode = keyof typeof modes;
+const modeKeys = Object.keys(modes) as SearchMode[];
 const resultDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
+
+export function searchModeFromShortcut(event: globalThis.KeyboardEvent) {
+  if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  return modeKeys.find((mode) => event.code === `Digit${modes[mode].shortcut}` || event.key === modes[mode].shortcut);
+}
 
 function errorText(error: unknown) {
   return (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': Error: /, '');
@@ -16,7 +21,7 @@ function errorText(error: unknown) {
 
 function SearchForm({ path, mode, onCommit, onFileHistory }: {
   path: string;
-  mode: Mode;
+  mode: SearchMode;
   onCommit: (commit: Commit) => void;
   onFileHistory: (file: string, entries: FileHistoryEntry[]) => void;
 }) {
@@ -125,30 +130,25 @@ function SearchForm({ path, mode, onCommit, onFileHistory }: {
   </div>;
 }
 
-export function RepositorySearch({ repo, onDismiss, onCommit, onFileHistory }: {
+export function RepositorySearch({ repo, mode, onModeChange, onDismiss, onCommit, onFileHistory }: {
   repo?: Repository;
+  mode: SearchMode;
+  onModeChange: (mode: SearchMode) => void;
   onDismiss: () => void;
   onCommit?: (commit: Commit) => void;
   onFileHistory?: (file: string, entries: FileHistoryEntry[]) => void;
 }) {
-  const [mode, setMode] = useState<Mode>('sha');
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
 
   useEffect(() => {
     const modal = dialog.current!;
     modal.showModal();
+    modal.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
     return () => modal.close();
   }, []);
 
   return <dialog ref={dialog} className="repository-search" aria-labelledby={heading}
-    onKeyDown={(event) => {
-      if (!repo || !event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-      const next = modeKeys.find((key) => event.code === `Digit${modes[key].shortcut}` || event.key === modes[key].shortcut);
-      if (!next) return;
-      event.preventDefault();
-      setMode(next);
-    }}
     onCancel={(event) => { event.preventDefault(); onDismiss(); }}>
     <header>
       <h2 id={heading}>Search repository</h2>
@@ -159,7 +159,7 @@ export function RepositorySearch({ repo, onDismiss, onCommit, onFileHistory }: {
       <div className="search-modes" role="group" aria-label="Search options">
         {modeKeys.map((key) => <button type="button" key={key} className="action-button"
           aria-pressed={mode === key} aria-label={modes[key].label} aria-keyshortcuts={`Alt+${modes[key].shortcut}`}
-          onClick={() => setMode(key)}>
+          onClick={() => onModeChange(key)}>
           {modes[key].label} <kbd>{window.titan.isMac ? <span className="shortcut-symbol">⌥</span> : 'Alt+'}{modes[key].shortcut}</kbd>
         </button>)}
       </div>

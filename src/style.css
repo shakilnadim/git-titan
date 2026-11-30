@@ -180,7 +180,7 @@ kbd .shortcut-symbol { font: 600 15px/1 system-ui, sans-serif; }
 .stash-actions { display: flex; gap: 5px; }
 .reference, .file { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; background: transparent; border: 0; text-align: left; }
 .reference { padding: 7px 8px 7px 13px; border-radius: 4px; }
-button.reference:hover:not(:disabled), .file:hover { background: #222b33; }
+button.reference:hover:not(:disabled), .reference[aria-pressed='true'], .file:hover { background: #222b33; }
 .reference[aria-current], .file[aria-pressed='true'] { background: var(--selection); }
 button.reference[data-merge-target] { background: var(--selection); box-shadow: inset 0 0 0 1px var(--accent); }
 .ref-icon { color: #9eb6fa; flex: none; }
@@ -295,7 +295,11 @@ button.reference[data-merge-target] { background: var(--selection); box-shadow: 
 .local-file-row { display: flex; align-items: stretch; border-bottom: 1px solid #222a32; }
 .local-file-row .file { flex: 1; border-bottom: 0; }
 .staging-button { flex: none; align-self: center; margin: 0 7px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: var(--muted); font-size: 11px; }
-.staging-button:hover:not(:disabled) { color: var(--accent); background: var(--selection); }
+.staging-button + .staging-button { margin-inline-start: 0; }
+.staging-button:hover:not(:disabled, .danger-button, [data-staging-action]) { color: var(--accent); background: var(--selection); }
+.staging-button[data-staging-action='stage'] { color: var(--accent); background: var(--selection); border-color: #3c5645; }
+.staging-button[data-staging-action='unstage'] { color: #c4ced7; background: #222b33; border-color: #3b4854; }
+.staging-button[data-staging-action]:hover:not(:disabled) { filter: brightness(1.12); }
 .commit-form { display: grid; gap: 8px; padding: 12px; margin-top: auto; border-top: 1px solid var(--line); background: var(--panel); }
 .local-inspector > .files { flex: 1; min-height: min(132px, 45%); }
 .local-inspector > .files:has(> section:nth-child(3)) { min-height: min(194px, 55%); }
@@ -371,9 +375,12 @@ button.reference[data-merge-target] { background: var(--selection); box-shadow: 
 .patch .addition { color: #b3e5b7; background: #1c342a; }
 .patch .deletion { color: #f4b2b3; background: #392529; }
 .patch .hunk { color: #bbd2fb; background: #222f47; }
+.patch .hunk-controls { display: flex; align-items: center; gap: 9px; }
+.patch .discard-hunk { position: sticky; inset-inline-end: 9px; flex: none; margin-block: 2px; margin-inline-start: auto; padding-block: 1px; font-family: system-ui, sans-serif; }
 .conflict-indicator { padding: 4px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--selection); color: var(--accent); font-size: 12px; }
 .conflict-indicator.unresolved, .conflict-heading, .conflict-heading > span { color: #ffd38b; background: #362b20; }
-.action-button.abort-merge, .action-button.abort-operation, .open-button.danger-button { color: #ffc3c5; background: #3d282d; border-color: #684149; white-space: nowrap; }
+.action-button.abort-merge, .action-button.abort-operation, :is(.open-button, .refresh-changes, .staging-button).danger-button { color: #ffc3c5; background: #3d282d; border-color: #684149; white-space: nowrap; }
+:is(.staging-button, .refresh-changes).danger-button:hover:not(:disabled) { filter: brightness(1.12); }
 .conflict-file .file-status, .conflict-file .staging-button, .diff-heading .conflict-label { color: #ffd38b; }
 .conflict-resolver { min-height: 0; overflow: auto; display: flex; flex: 1; flex-direction: column; gap: 10px; padding: 12px; }
 .conflict-status { align-self: flex-start; display: flex; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid; border-radius: 5px; font-weight: 600; }

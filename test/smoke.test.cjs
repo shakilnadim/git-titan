@@ -36,12 +36,24 @@ test('show platform search shortcuts and open each search mode from the keyboard
     assert.equal(await trigger.getAttribute('aria-keyshortcuts'), isMac ? 'Meta+K' : 'Control+K');
     await page.keyboard.press(isMac ? 'Meta+k' : 'Control+k');
     const search = page.getByRole('dialog', { name: 'Search repository' });
-    for (const [number, name] of [[2, 'Commit messages'], [3, 'File history'], [1, 'Commit SHA']]) {
+    const modes = [
+      [2, 'Commit messages', 'Text in a commit message'],
+      [3, 'File history', 'File name or repository-relative path'],
+      [1, 'Commit SHA', 'Full or abbreviated SHA'],
+    ];
+    for (const [number, name] of modes) {
       const mode = search.getByRole('button', { name, exact: true });
       assert.equal(await mode.locator('kbd').textContent(), `${isMac ? '⌥' : 'Alt+'}${number}`);
       assert.equal(await mode.getAttribute('aria-keyshortcuts'), `Alt+${number}`);
       await page.keyboard.press(`Alt+${number}`);
       assert.equal(await mode.getAttribute('aria-pressed'), 'true');
+    }
+    for (const [number, name, placeholder] of modes) {
+      await page.keyboard.press('Escape');
+      await search.waitFor({ state: 'hidden' });
+      await page.keyboard.press(`Alt+${number}`);
+      await search.getByRole('button', { name, exact: true, pressed: true }).waitFor();
+      await search.getByRole('searchbox', { name: placeholder }).and(page.locator(':focus')).waitFor();
     }
   } finally {
     await app.close();
@@ -605,6 +617,7 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
   write('manual.txt', separated('Incoming one', 'Incoming two', 'Incoming three'));
   git('rm', 'remove.txt');
   const incoming = commit('Feature changes');
+  git('branch', 'feature-alias');
   git('switch', '-c', 'abort-example');
   write('manual.txt', 'Changes to abort');
   const abortExample = commit('Change the manual file again');
@@ -665,6 +678,16 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     const branch = (name) => references.getByRole('button', { name, exact: true });
     const merge = page.getByRole('dialog', { name: 'Merge branches' });
     const popup = page.getByRole('alertdialog', { name: 'Git error' });
+    await branch('feature').hover();
+    const hoverColor = await branch('feature').evaluate((button) => getComputedStyle(button).backgroundColor);
+    await branch('feature').click();
+    await references.getByRole('searchbox', { name: 'Search branches' }).hover();
+    assert.equal(await branch('feature').evaluate((button) => button.matches(':hover')), false);
+    assert.equal(await branch('feature').evaluate((button) => getComputedStyle(button).backgroundColor), hoverColor);
+    assert.equal(await branch('feature').getAttribute('aria-pressed'), 'true');
+    assert.equal(await branch('feature-alias').getAttribute('aria-pressed'), 'false');
+    assert.equal(await branch('main').getAttribute('aria-current'), 'true');
+    assert.equal(git('rev-parse', 'HEAD'), current);
     await branch('feature').dragTo(branch('main'));
     await merge.getByRole('button', { name: 'Cancel' }).click();
     assert.equal(git('rev-parse', 'HEAD'), current);
@@ -1854,7 +1877,138 @@ if (agent === 'codex') {
   }
 });
 
-test('refresh open local diffs after edits and close them when a file becomes ignored', { timeout: 25_000 }, async (t) => {
+test('discard selected local changes from the file menu and diff', { timeout: 25_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-discard-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  const write = (name, content) => writeFileSync(join(repo, name), `${content}\n`);
+  const read = (name) => readFileSync(join(repo, name), 'utf8').trim();
+  execFileSync('git', ['init', '-qb', 'main', repo]);
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'commit.gpgsign', 'false');
+  write('tracked.txt', 'Committed');
+  write('other.txt', 'Clean');
+  const original = Array.from({ length: 40 }, (_, index) => `Original line ${index + 1}`);
+  original[31] = 'Wide context '.repeat(20).trimEnd();
+  const stagedHunks = original.with(1, 'Staged one').with(18, 'Staged two');
+  write('hunks.txt', original.join('\n'));
+  git('add', '.');
+  git('commit', '-qm', 'Initial');
+  write('tracked.txt', 'Staged');
+  git('add', 'tracked.txt');
+  write('tracked.txt', 'Unstaged');
+  write('other.txt', 'Keep this change');
+  write('scratch.txt', 'New file');
+  write('hunks.txt', stagedHunks.join('\n'));
+  git('add', 'hunks.txt');
+  write('hunks.txt', stagedHunks.with(30, 'Working one').with(38, 'Working two').join('\n'));
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    const local = page.getByRole('complementary', { name: 'Local changes' });
+    const staged = local.getByRole('region', { name: 'Staged files', exact: true });
+    const unstaged = local.getByRole('region', { name: 'Unstaged files', exact: true });
+    const file = (group, name) => group.locator('button.file').filter({ hasText: name });
+    const confirmation = page.getByRole('dialog', { name: 'Discard changes?' });
+    const confirm = confirmation.getByRole('button', { name: 'Discard changes', exact: true });
+    const diff = page.getByRole('region', { name: 'Diff viewer' });
+    const discardFromDiff = diff.getByRole('button', { name: 'Discard changes…', exact: true });
+
+    await app.evaluate(({ Menu }) => {
+      const popup = Menu.prototype.popup;
+      Menu.prototype.popup = function () {
+        Menu.prototype.popup = popup;
+        const action = this.getMenuItemById('discard-file');
+        globalThis.discardMenuLabel = action?.label;
+        action?.click();
+      };
+    });
+    await file(unstaged, 'tracked.txt').click({ button: 'right' });
+    await confirmation.getByText(/Discard unstaged changes/).waitFor();
+    assert.equal(await app.evaluate(() => globalThis.discardMenuLabel), 'Discard changes…');
+    await confirmation.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(read('tracked.txt'), 'Unstaged');
+
+    await file(unstaged, 'tracked.txt').click();
+    await discardFromDiff.click();
+    await confirmation.waitFor();
+    write('tracked.txt', 'Edited during confirmation');
+    await confirm.click();
+    const error = page.getByRole('alertdialog', { name: 'Git error' });
+    await error.getByText(/changed after you opened the confirmation/).waitFor();
+    assert.equal(read('tracked.txt'), 'Edited during confirmation');
+    await error.getByRole('button', { name: 'Close' }).click();
+    await discardFromDiff.click();
+    await confirm.click();
+    await file(unstaged, 'tracked.txt').waitFor({ state: 'hidden' });
+    await diff.waitFor({ state: 'hidden' });
+    assert.equal(read('tracked.txt'), 'Staged');
+    assert.equal(git('show', ':tracked.txt'), 'Staged');
+
+    await staged.getByRole('button', { name: 'Discard staged changes to tracked.txt', exact: true }).click();
+    await confirmation.getByText(/Discard staged and unstaged changes/).waitFor();
+    await confirm.click();
+    await file(staged, 'tracked.txt').waitFor({ state: 'hidden' });
+    assert.equal(read('tracked.txt'), 'Committed');
+    assert.equal(git('show', ':tracked.txt'), 'Committed');
+
+    await unstaged.getByRole('button', { name: 'Discard unstaged changes to scratch.txt', exact: true }).click();
+    await confirmation.getByText(/Permanently delete the untracked file/).waitFor();
+    await confirm.click();
+    await file(unstaged, 'scratch.txt').waitFor({ state: 'hidden' });
+    assert.throws(() => read('scratch.txt'), { code: 'ENOENT' });
+    assert.equal(read('other.txt'), 'Keep this change');
+
+    const hunkButtons = diff.getByRole('button', { name: 'Discard Hunk', exact: true });
+    const hunkDialog = page.getByRole('dialog', { name: 'Discard Hunk?' });
+    const confirmHunk = hunkDialog.getByRole('button', { name: 'Discard Hunk', exact: true });
+    await file(unstaged, 'hunks.txt').click();
+    await hunkButtons.nth(1).waitFor();
+    const placement = await hunkButtons.first().evaluate((button) => {
+      const patch = button.closest('.patch');
+      return {
+        overflows: patch.scrollWidth > patch.clientWidth,
+        rightGap: patch.getBoundingClientRect().left + patch.clientWidth - button.getBoundingClientRect().right,
+      };
+    });
+    assert.equal(placement.overflows, true);
+    assert.ok(placement.rightGap >= 0 && placement.rightGap <= 12, `button right gap was ${placement.rightGap}px`);
+    await hunkButtons.first().click();
+    await hunkDialog.getByRole('button', { name: 'Cancel' }).click();
+    assert.match(read('hunks.txt'), /Working one/);
+
+    await hunkButtons.first().click();
+    await confirmHunk.click();
+    await diff.getByText('+Working one', { exact: true }).waitFor({ state: 'hidden' });
+    await diff.getByText('+Working two', { exact: true }).waitFor();
+    assert.equal(read('hunks.txt'), stagedHunks.with(38, 'Working two').join('\n'));
+    assert.equal(git('show', ':hunks.txt'), stagedHunks.join('\n'));
+
+    await hunkButtons.first().click();
+    await confirmHunk.click();
+    await file(unstaged, 'hunks.txt').waitFor({ state: 'hidden' });
+    await file(staged, 'hunks.txt').click();
+    await hunkButtons.nth(1).waitFor();
+    await hunkButtons.first().click();
+    await confirmHunk.click();
+    await diff.getByText('+Staged one', { exact: true }).waitFor({ state: 'hidden' });
+    await diff.getByText('+Staged two', { exact: true }).waitFor();
+    const remaining = original.with(18, 'Staged two').join('\n');
+    assert.equal(read('hunks.txt'), remaining);
+    assert.equal(git('show', ':hunks.txt'), remaining);
+  } finally {
+    await app.close();
+  }
+});
+
+test('close file views with Escape and refresh open local diffs after edits', { timeout: 25_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-ignore-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const repo = join(fixture, 'repo');
@@ -1872,6 +2026,31 @@ test('refresh open local diffs after edits and close them when a file becomes ig
     const file = local.getByRole('button', { name: /scratch\.local/ }).and(local.locator('button.file'));
     await file.click();
     const diff = page.getByRole('region', { name: 'Diff viewer' });
+    await diff.getByText('+Untracked content', { exact: true }).waitFor();
+
+    await app.evaluate(({ Menu }) => {
+      const popup = Menu.prototype.popup;
+      Menu.prototype.popup = function () {
+        Menu.prototype.popup = popup;
+        this.getMenuItemById('file-history').click();
+      };
+    });
+    await file.click({ button: 'right' });
+    const history = page.getByRole('region', { name: 'File history diff' });
+    await history.waitFor();
+    await page.keyboard.press('Control+k');
+    const search = page.getByRole('dialog', { name: 'Search repository' });
+    await search.waitFor();
+    await page.keyboard.press('Escape');
+    await search.waitFor({ state: 'hidden' });
+    assert.equal(await history.isVisible(), true);
+    await page.keyboard.press('Escape');
+    await history.waitFor({ state: 'hidden' });
+    await diff.waitFor();
+    await page.keyboard.press('Escape');
+    await diff.waitFor({ state: 'hidden' });
+    await file.and(page.locator(':focus')).waitFor();
+    await file.click();
     await diff.getByText('+Untracked content', { exact: true }).waitFor();
 
     const commandCount = () => page.evaluate(async () => {

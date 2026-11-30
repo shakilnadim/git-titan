@@ -32,6 +32,8 @@ export type Repository = {
 export type ChangedFile = { status: string; path: string; previousPath?: string };
 export type FileHistoryEntry = { commit: Commit; file: ChangedFile };
 export type ChangeGroup = 'staged' | 'unstaged';
+export type DiscardFileTarget = { group: ChangeGroup; file: ChangedFile; version: string };
+export type DiscardHunkTarget = { group: ChangeGroup; path: string; hunk: string };
 export type CommitOperation = 'revert' | 'cherry-pick';
 export type PendingCommitOperation = { operation: CommitOperation; id: string };
 export type CommitOperationAction = { kind: 'start'; operation: CommitOperation; id: string; branch: string; head: string; mainline?: number }
@@ -97,8 +99,12 @@ export type Titan = {
   fileHistory: (repository: string, file: string, start?: string) => Promise<FileHistoryEntry[]>;
   fileHistoryDiff: (repository: string, file: string, commitId: string, wholeFile?: boolean, start?: string) => Promise<FileDiff>;
   fileHistoryCommitMenu: (repository: string, file: string, commitId: string, start?: string) => Promise<void>;
-  fileMenu: (repository: string, file: string, start?: string) => Promise<void>;
+  fileMenu: (repository: string, file: string, start?: string, local?: { group: ChangeGroup; path: string }) => Promise<void>;
   onFileHistory: (listener: (repository: string, file: string, start?: string) => void) => () => void;
+  onDiscardFile: (listener: (repository: string, group: ChangeGroup, file: string) => void) => () => void;
+  prepareDiscardFile: (repository: string, group: ChangeGroup, file: string) => Promise<DiscardFileTarget>;
+  discardFile: (repository: string, target: DiscardFileTarget) => Promise<void>;
+  discardHunk: (repository: string, target: DiscardHunkTarget) => Promise<void>;
   diff: (repository: string, id: string, fileIndex: number, wholeFile?: boolean) => Promise<FileDiff>;
   changes: (repository: string, manual?: boolean) => Promise<LocalChanges>;
   localLineStats: (repository: string) => Promise<LocalLineStats>;
