@@ -182,6 +182,27 @@ function GraphCell({ row, width, stash = false }: { row: GraphRow; width: number
 type ReferenceSection = 'stash' | 'branch' | 'remote' | 'tag';
 type RepositorySection = ReferenceSection | 'commands';
 
+const commitAgentKey = 'git-titan.commit-agent';
+const commitAgents: readonly CommitAgent[] = ['codex', 'claude', 'copilot'];
+
+function readCommitAgent(): CommitAgent {
+  try {
+    const saved = localStorage.getItem(commitAgentKey);
+    if (commitAgents.includes(saved as CommitAgent)) return saved as CommitAgent;
+  } catch {
+    // Use the default when storage is unavailable.
+  }
+  return 'codex';
+}
+
+function saveCommitAgent(agent: CommitAgent) {
+  try {
+    localStorage.setItem(commitAgentKey, agent);
+  } catch {
+    // Keep the choice for the current session.
+  }
+}
+
 function readSectionOpen(path: string, section: RepositorySection) {
   try {
     const saved = localStorage.getItem(`git-titan.sections.${section}.${path}`);
@@ -1121,7 +1142,7 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
   const [actionError, setActionError] = useState('');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
-  const [agent, setAgent] = useState<CommitAgent>('codex');
+  const [agent, setAgent] = useState(readCommitAgent);
   const groups = [{ group: 'staged', label: 'Staged files' }, { group: 'unstaged', label: 'Unstaged files' }] as const;
   const conflicts = changes?.unstaged.filter(({ status }) => status === 'U') ?? [];
   const hasConflicts = conflicts.length > 0;
@@ -1253,7 +1274,11 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
       {actionError && <p className="commit-feedback error" role="alert">{actionError}</p>}
     </div> : <form className="commit-form" onSubmit={(event) => { event.preventDefault(); commit(); }}>
       <div className="commit-agent-controls">
-        <select aria-label="Commit message agent" value={agent} disabled={Boolean(operation)} onChange={(event) => setAgent(event.target.value as CommitAgent)}>
+        <select aria-label="Commit message agent" value={agent} disabled={Boolean(operation)} onChange={(event) => {
+          const next = event.target.value as CommitAgent;
+          setAgent(next);
+          saveCommitAgent(next);
+        }}>
           <option value="codex">Codex</option>
           <option value="claude">Claude Code</option>
           <option value="copilot">GitHub Copilot</option>

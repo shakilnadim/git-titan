@@ -1959,6 +1959,11 @@ if (agent === 'codex') {
     await popup.getByRole('button', { name: 'Close' }).click();
     assert.equal(await title.inputValue(), 'My edited commit title');
     assert.equal(status(), before);
+
+    await selector.selectOption('claude');
+    await page.reload();
+    await page.getByRole('button', { name: 'Local Changes', exact: true }).click();
+    assert.equal(await selector.inputValue(), 'claude');
   } finally {
     await app.close();
   }
