@@ -19,6 +19,8 @@ module.exports = {
     appCopyright: `Copyright © ${new Date().getFullYear()} shakilnadim`,
     // Forge adds the platform's extension (.icns on macOS). Linux packages use the rounded PNG below.
     icon: './assets/git-titan-macos',
+    // The license must travel with every copy of the app.
+    extraResource: ['./LICENSE'],
     ignore: (path) => path !== '' && !/^\/(?:dist(?:-electron)?(?:\/|$)|package\.json$)/.test(path),
     ...(APPLE_SIGNING_IDENTITY && { osxSign: { identity: APPLE_SIGNING_IDENTITY, continueOnError: false } }),
     ...(notarize && { osxNotarize: { appleId: APPLE_ID, appleIdPassword: APPLE_APP_SPECIFIC_PASSWORD, teamId: APPLE_TEAM_ID } }),

@@ -71,3 +71,7 @@ On Ubuntu or Debian, run `npm run make:linux`. Electron Forge writes the package
 ## Verify
 
 `npm test` builds the app and launches Electron against temporary Git repositories. On headless Linux, use `xvfb-run --auto-servernum npm test`.
+
+## License
+
+Git Titan is free to use, including for work at a company. You may copy, modify and share it. You may not sell it, or sell a product or service whose value comes entirely or mostly from Git Titan, including paid hosting or support for it. See [LICENSE](LICENSE) for the full terms: the MIT License with the Commons Clause condition.
