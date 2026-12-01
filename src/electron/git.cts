@@ -755,9 +755,13 @@ async function validateBranchName(path: string, branch: string) {
   if (validated.replace(/\r?\n$/, '') !== branch) throw new Error('Enter a branch name.');
 }
 
-export async function switchBranch(path: string, branch: string, create: boolean) {
+async function assertCanSwitchBranches(path: string) {
   if ((await squashMessage(path)).source) throw new Error('Commit or abort the squash before switching branches.');
   if (await getCommitOperation(path)) throw new Error('Continue or abort the commit operation before switching branches.');
+}
+
+export async function switchBranch(path: string, branch: string, create: boolean) {
+  await assertCanSwitchBranches(path);
   await validateBranchName(path, branch);
   await git(path, ['switch', '--no-guess', '--no-overwrite-ignore', ...(create ? ['-c', branch] : ['--', branch])], { timeout: 120_000 });
 }
@@ -952,6 +956,24 @@ export async function getRemoteBranchTarget(path: string, trackingName: string):
   return targets[0];
 }
 
+export async function checkoutRemoteBranch(path: string, trackingName: string): Promise<{ branch: string; created: boolean }> {
+  const target = await getRemoteBranchTarget(path, trackingName);
+  const branch = target.ref.slice('refs/heads/'.length);
+  await assertCanSwitchBranches(path);
+  await validateBranchName(path, branch);
+  const local = await git(path, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { onExitOne: 'empty' });
+  if (local.trim()) {
+    const { upstream } = await remoteSettings(path, branch);
+    if (upstream?.remote !== target.remote || upstream.ref !== target.ref) {
+      throw new Error(`A local branch named “${branch}” already exists and does not track ${trackingName}. Rename the local branch, then try again.`);
+    }
+    await git(path, ['switch', '--no-guess', '--no-overwrite-ignore', '--', branch], { timeout: 120_000 });
+    return { branch, created: false };
+  }
+  await git(path, ['switch', '--no-guess', '--no-overwrite-ignore', '--track', '-c', branch, `refs/remotes/${trackingName}`], { timeout: 120_000 });
+  return { branch, created: true };
+}
+
 export async function deleteRemoteBranch(path: string, expected: RemoteBranchTarget) {
   const target = await getRemoteBranchTarget(path, expected.trackingName);
   if (target.id !== expected.id || target.remote !== expected.remote || target.ref !== expected.ref) {
@@ -989,11 +1011,12 @@ export async function deleteRemoteBranch(path: string, expected: RemoteBranchTar
 }
 
 export async function getStashes(path: string): Promise<StashEntry[]> {
-  const output = await git(path, ['stash', 'list', '--no-notes', '--no-show-signature', '--encoding=UTF-8', '-z', '--format=%H%x00%gs']);
+  const output = await git(path, ['stash', 'list', '--no-notes', '--no-show-signature', '--encoding=UTF-8', '-z', '--format=%H%x00%P%x00%cI%x00%gs']);
   const fields = output.split('\0');
   const entries: StashEntry[] = [];
-  for (let index = 0; index + 1 < fields.length; index += 2) {
-    entries.push({ selector: `stash@{${entries.length}}`, id: fields[index], summary: fields[index + 1] });
+  for (let index = 0; index + 3 < fields.length; index += 4) {
+    const [id, parents, date, summary] = fields.slice(index, index + 4);
+    entries.push({ selector: `stash@{${entries.length}}`, id, summary, base: parents.split(' ')[0], date });
   }
   return entries;
 }

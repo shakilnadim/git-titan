@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, applyCommitOperation, createCommit, deleteLocalBranch, deleteRemoteBranch, discardFile, discardHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardFile, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, deleteLocalBranch, deleteRemoteBranch, discardFile, discardHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardFile, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
@@ -387,6 +387,9 @@ app.whenReady().then(() => {
     const items: MenuItemConstructorOptions[] = [
       { id: 'copy-branch-name', label: 'Copy branch name', click: () => clipboard.writeText(branch) },
     ];
+    if (kind === 'remote') items.push({ id: 'checkout-remote-branch', label: 'Check out branch', click: () => {
+      if (!owner.isDestroyed()) owner.webContents.send('repo:checkout-remote-requested', path, branch);
+    } });
     if (kind === 'branch') items.push({ id: 'rename-branch', label: 'Rename branch', click: () => {
       if (!owner.isDestroyed()) owner.webContents.send('repo:rename-requested', path, branch);
     } });
@@ -418,6 +421,12 @@ app.whenReady().then(() => {
     if (!hasBranch(requireRepository(event, path), branch, 'remote')) throw new Error('This remote branch is no longer in the repository list.');
     return withCommandHistory(path, () => getRemoteBranchTarget(path, branch));
   });
+
+  ipcMain.handle('repo:checkout-remote-branch', (event, path: string, branch: string) => mutate(event, path, async () => {
+    if (!hasBranch(requireRepository(event, path), branch, 'remote')) throw new Error('This remote branch is no longer in the repository list.');
+    const checkout = await checkoutRemoteBranch(path, branch);
+    return { ...await reloadRepository(path), ...checkout };
+  }));
 
   ipcMain.handle('repo:delete-remote-branch', (event, path: string, target: RemoteBranchTarget) => mutate(event, path, async () => {
     if (!target || !hasBranch(requireRepository(event, path), target.trackingName, 'remote')) {

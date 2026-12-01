@@ -28,6 +28,7 @@ const historyColumns = {
   'history-sha': { label: 'SHA', min: 30 },
 };
 type HistoryColumn = keyof typeof historyColumns;
+const defaultGraphShare = 0.3;
 type LayoutItem = Pane | HistoryColumn;
 type PaneSizes = Partial<Record<LayoutItem, number>>;
 const columnKeys = Object.keys(historyColumns) as HistoryColumn[];
@@ -137,7 +138,9 @@ export function HistoryColumns({ repository, graphWidth, children }: {
   useLayoutEffect(() => {
     function fit() {
       const available = availableWidth();
-      const defaults = [graphWidth, columnMinimums[1], Math.min(100, Math.max(54, window.innerWidth * 0.07)), 47, 54];
+      // A wide graph scrolls inside its column, so by default it gets at most a share of the space.
+      const graphDefault = Math.max(columnMinimums[0], Math.min(graphWidth, Math.round(available * defaultGraphShare)));
+      const defaults = [graphDefault, columnMinimums[1], Math.min(100, Math.max(54, window.innerWidth * 0.07)), 47, 54];
       const widths = columnKeys.map((column, index) => {
         const width = savedWidths[column];
         return typeof width === 'number' && Number.isFinite(width) ? Math.max(columnMinimums[index], width) : defaults[index];

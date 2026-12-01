@@ -7,7 +7,9 @@ export type GraphRow = { lane: number; color: number; incoming: boolean; edges: 
 export const laneWidth = 17;
 export const rowHeight = 38;
 
-export function layoutGraph(commits: Commit[], pullSourceId: (id: string) => string | undefined) {
+export type GraphNode = Pick<Commit, 'id' | 'parents' | 'squashSourceId'>;
+
+export function layoutGraph(commits: GraphNode[], pullSourceId: (id: string) => string | undefined) {
   const lanes: (Lane | null)[] = [];
   const rows: GraphRow[] = [];
   let color = 0;

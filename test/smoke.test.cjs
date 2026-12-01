@@ -1455,7 +1455,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
   }
 });
 
-test('publish, push, pull and delete branches through local Git remotes', { timeout: 60_000 }, async (t) => {
+test('publish, push, pull, check out and delete branches through local Git remotes', { timeout: 60_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-sync-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const repo = join(fixture, 'worktree');
@@ -1585,6 +1585,38 @@ test('publish, push, pull and delete branches through local Git remotes', { time
     assert.equal(git(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/'), '');
     assert.equal(git(repo, 'rev-parse', 'refs/heads/obsolete'), initial);
     assert.equal(git(backup, 'rev-parse', 'refs/heads/obsolete'), initial);
+
+    git(peer, 'switch', '-c', 'feature');
+    const feature = commit(peer, 'feature.txt', 'Remote feature work');
+    git(peer, 'push', 'origin', 'feature');
+    git(repo, 'fetch', 'backup');
+    const remoteFeature = refs.getByRole('button', { name: 'backup/feature', exact: true });
+    await remoteFeature.dblclick();
+    await page.locator('.toast-area').getByRole('status').filter({ hasText: 'Created feature tracking backup/feature.' }).waitFor();
+    assert.equal(git(repo, 'symbolic-ref', '--short', 'HEAD').trim(), 'feature');
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), feature);
+    assert.equal(git(repo, 'config', '--get', 'branch.feature.remote').trim(), 'backup');
+    assert.equal(git(repo, 'config', '--get', 'branch.feature.merge').trim(), 'refs/heads/feature');
+    await refs.getByRole('button', { name: 'feature', exact: true }).and(refs.locator('[aria-current="true"]')).waitFor();
+
+    git(repo, 'switch', 'main');
+    await refs.getByRole('button', { name: 'main', exact: true }).and(refs.locator('[aria-current="true"]')).waitFor();
+    await app.evaluate(({ Menu }) => {
+      const popup = Menu.prototype.popup;
+      Menu.prototype.popup = function () {
+        Menu.prototype.popup = popup;
+        this.getMenuItemById('checkout-remote-branch').click();
+      };
+    });
+    await remoteFeature.click({ button: 'right' });
+    await page.locator('.toast-area').getByRole('status').filter({ hasText: 'Switched to feature.' }).waitFor();
+    assert.equal(git(repo, 'symbolic-ref', '--short', 'HEAD').trim(), 'feature');
+
+    await refs.getByRole('button', { name: 'backup/obsolete', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await gitError.getByText(/A local branch named “obsolete” already exists and does not track backup\/obsolete/).waitFor();
+    await gitError.getByRole('button', { name: 'Close' }).click();
+    assert.equal(git(repo, 'symbolic-ref', '--short', 'HEAD').trim(), 'feature');
   } finally {
     await app.close();
   }
@@ -1770,6 +1802,54 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
     await removeStash.waitFor({ state: 'hidden' });
     assert.equal(git('stash', 'list'), '');
     assert.equal(git('status', '--porcelain=v2', '-z'), beforeRemoval);
+  } finally {
+    await app.close();
+  }
+});
+
+test('place stashes in the history above the commit they were created on', { timeout: 30_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-stash-order-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'worktree');
+  const profile = join(fixture, 'profile');
+  mkdirSync(repo);
+  mkdirSync(profile);
+
+  function git(...args) {
+    return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+  function commit(subject) {
+    writeFileSync(join(repo, 'log.txt'), `${subject}\n`);
+    git('add', '--', 'log.txt');
+    git('commit', '-m', subject);
+  }
+  function stash(message) {
+    writeFileSync(join(repo, 'log.txt'), `${message}\n`);
+    git('stash', 'push', '-m', message);
+  }
+
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'commit.gpgsign', 'false');
+  commit('First commit');
+  stash('Stashed on first');
+  commit('Second commit');
+  stash('Stashed on second');
+  commit('Third commit');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${profile}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository' }).click();
+    const history = page.getByRole('region', { name: 'Commit history' });
+    await history.getByRole('button', { name: /Stashed on first/ }).waitFor();
+    const rows = await history.locator('.commit-row, .stash-row').allTextContents();
+    const order = ['Third commit', 'Stashed on second', 'Second commit', 'Stashed on first', 'First commit'];
+    assert.deepEqual(rows.map((row) => order.find((label) => row.includes(label))), order);
   } finally {
     await app.close();
   }

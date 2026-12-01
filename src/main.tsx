@@ -100,7 +100,31 @@ function ActionIcon({ name }: { name: 'pull' | 'push' | 'stash' | 'branch' }) {
   return <span className={`action-icon icon-${name}`} aria-hidden="true">{name === 'branch' && <i />}</span>;
 }
 
-function GraphCell({ row, width }: { row: GraphRow; width: number }) {
+type HistoryEntry = { kind: 'commit'; commit: Commit } | { kind: 'stash'; stash: StashEntry };
+
+// Place each stash directly above the commit it was created on. When that commit is outside
+// the loaded history, fall back to the stash's creation time.
+function historyEntries(commits: Commit[], stashes: StashEntry[]): HistoryEntry[] {
+  const indices = new Map(commits.map(({ id }, index) => [id, index]));
+  const placed = new Map<number, StashEntry[]>();
+  for (const stash of stashes) {
+    let index = indices.get(stash.base);
+    if (index === undefined) {
+      const created = Date.parse(stash.date);
+      index = commits.findIndex((commit) => Date.parse(commit.date) <= created);
+      if (index === -1) index = commits.length;
+    }
+    placed.set(index, [...placed.get(index) ?? [], stash]);
+  }
+  const entries: HistoryEntry[] = [];
+  for (let index = 0; index <= commits.length; index++) {
+    for (const stash of placed.get(index) ?? []) entries.push({ kind: 'stash', stash });
+    if (index < commits.length) entries.push({ kind: 'commit', commit: commits[index] });
+  }
+  return entries;
+}
+
+function GraphCell({ row, width, stash = false }: { row: GraphRow; width: number; stash?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const surface = canvas.current!;
@@ -141,11 +165,16 @@ function GraphCell({ row, width }: { row: GraphRow; width: number }) {
     for (const link of row.sourceLinks) strokeEdge(link);
     ctx.restore();
     ctx.beginPath();
-    ctx.arc(x(row.lane), middle, 4, 0, Math.PI * 2);
+    if (stash) {
+      ctx.setLineDash([2, 2]);
+      ctx.rect(x(row.lane) - 4.5, middle - 4.5, 9, 9);
+    } else {
+      ctx.arc(x(row.lane), middle, 4, 0, Math.PI * 2);
+    }
     ctx.fillStyle = '#14191e';
     ctx.fill();
     ctx.stroke();
-  }, [row, width]);
+  }, [row, width, stash]);
 
   return <canvas aria-hidden="true" ref={canvas} style={{ width, height: rowHeight }} />;
 }
@@ -300,6 +329,28 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
     }
   }), [repo.path, repo.branch, repo.refs, busy, onError]);
 
+  async function checkoutRemoteBranch(trackingName: string) {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await window.titan.checkoutRemoteBranch(repo.path, trackingName);
+      if ('repo' in result) {
+        onBranchChanged(result.repo, true);
+        onSuccess(result.created ? `Created ${result.branch} tracking ${trackingName}.` : `Switched to ${result.branch}.`);
+      } else {
+        onError(`Branch checked out. Reopen the repository to refresh its history.\n${result.refreshError}`);
+      }
+    } catch (reason) {
+      onError(message(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => window.titan.onCheckoutRemoteBranch((path, branch) => {
+    if (path === repo.path) void checkoutRemoteBranch(branch);
+  }));
+
   async function confirmDeleteBranch(deletion: BranchDeletion) {
     setBranchToDelete(undefined);
     setBusy(true);
@@ -451,7 +502,9 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
             return <button className="reference" key={ref.name} ref={current ? currentBranchButton : undefined} type="button" data-merge-target={local && dropTarget === ref.name ? '' : undefined}
               disabled={local ? busy : !branch && !visible} aria-current={(current || (!branch && ref.id === selected)) ? 'true' : undefined}
               aria-pressed={branch && !current ? pressed : undefined}
-              title={local ? `${ref.name} · ${current ? 'Current branch' : 'Double-click or press Enter to switch'} · Drag onto a local branch to merge` : visible ? ref.name : `${ref.name} is outside the loaded history`}
+              title={local ? `${ref.name} · ${current ? 'Current branch' : 'Double-click or press Enter to switch'} · Drag onto a local branch to merge`
+                : branch ? `${ref.name} · Double-click or press Enter to check out${visible ? '' : ' · Outside the loaded history'}`
+                  : visible ? ref.name : `${ref.name} is outside the loaded history`}
               draggable={local && !busy}
               onDragStart={local ? (event) => {
                 dragSource.current = ref.name;
@@ -478,9 +531,11 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
               } : undefined}
               onClick={(event) => {
                 if (local && event.detail === 0 && !current) void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch');
+                else if (ref.kind === 'remote' && event.detail === 0) void checkoutRemoteBranch(ref.name);
                 else onSelect(ref, visible);
               }}
-              onDoubleClick={local && !current ? () => void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch') : undefined}
+              onDoubleClick={local && !current ? () => void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch')
+                : ref.kind === 'remote' ? () => void checkoutRemoteBranch(ref.name) : undefined}
               onContextMenu={ref.kind === 'tag' ? undefined : (event) => void openBranchMenu(event, ref.name, local ? 'branch' : 'remote')}>
               <span className={`ref-icon ${ref.kind}`} aria-hidden="true">{ref.kind === 'tag' ? '◇' : '⑂'}</span>
               <span className="truncate">{ref.name}</span>
@@ -508,7 +563,9 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
   onSelectStash: (entry: StashEntry) => void;
   onStashMenu: (event: MouseEvent, entry: StashEntry) => void;
 }) {
-  const graph = useMemo(() => layoutGraph(repo.commits, (id) => pullSources.get(id)?.sourceCommitId), [repo.commits, pullSources]);
+  const entries = useMemo(() => historyEntries(repo.commits, stashes ?? []), [repo.commits, stashes]);
+  const graph = useMemo(() => layoutGraph(entries.map((entry) => entry.kind === 'commit' ? entry.commit
+    : { id: entry.stash.id, parents: entry.stash.base ? [entry.stash.base] : [] }), (id) => pullSources.get(id)?.sourceCommitId), [entries, pullSources]);
   const changeSummary = useId();
   const selectedStash = selected && typeof selected === 'object' ? selected : undefined;
   const badges = useMemo(() => {
@@ -555,15 +612,21 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
             </span>}
           </span></span><span /><span /><span />
         </button>
-        {stashes?.map((entry) => <button type="button" key={`${entry.selector}:${entry.id}`} data-stash-selector={entry.selector}
-          className="graph-work-row stash-row columns" aria-pressed={sameStash(selectedStash, entry)}
-          onClick={() => onSelectStash(entry)} onContextMenu={(event) => onStashMenu(event, entry)}>
-          <span className="history-cell"><span className="graph-entry-icon" style={{ width: graph.width }}><ActionIcon name="stash" /></span></span>
-          <span className="history-cell"><span className="commit-summary"><code className="stash-selector" data-history-value="">{entry.selector}</code><span className="truncate" data-history-value="">{entry.summary}</span></span></span>
-          <span /><span /><code className="history-cell row-meta"><span data-history-value={entry.id}>{entry.id.slice(0, 7)}</span></code>
-        </button>)}
         {repo.commits.length === 0 && <p className="panel-note">This repository has no commits yet.</p>}
-        {repo.commits.map((commit, index) => {
+        {entries.map((historyEntry, index) => {
+          if (historyEntry.kind === 'stash') {
+            const entry = historyEntry.stash;
+            return <button type="button" key={`${entry.selector}:${entry.id}`} data-stash-selector={entry.selector}
+              className="graph-work-row stash-row columns" aria-pressed={sameStash(selectedStash, entry)}
+              onClick={() => onSelectStash(entry)} onContextMenu={(event) => onStashMenu(event, entry)}>
+              <span className="history-cell"><GraphCell row={graph.rows[index]} width={graph.width} stash /></span>
+              <span className="history-cell"><span className="commit-summary"><code className="stash-selector" data-history-value="">{entry.selector}</code><span className="truncate" data-history-value="">{entry.summary}</span></span></span>
+              <span />
+              <time className="history-cell row-meta" dateTime={entry.date}><span data-history-value="">{shortDate.format(new Date(entry.date))}</span></time>
+              <code className="history-cell row-meta"><span data-history-value={entry.id}>{entry.id.slice(0, 7)}</span></code>
+            </button>;
+          }
+          const { commit } = historyEntry;
           const labels = [...(badges.get(commit.id)?.values() ?? [])];
           const pullSource = pullSources.get(commit.id);
           const source = commit.squashSource ? `Squashed from ${commit.squashSource}` : pullSource ? `From ${pullSource.branch}` : undefined;

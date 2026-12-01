@@ -54,7 +54,7 @@ export type RemoteAction = 'pull' | 'push';
 export type RemoteBranchTarget = { trackingName: string; remote: string; ref: string; id: string };
 export type CommitAgent = 'codex' | 'claude' | 'copilot';
 export type CommitDraft = { title: string; description: string };
-export type StashEntry = { selector: string; id: string; summary: string };
+export type StashEntry = { selector: string; id: string; summary: string; base: string; date: string };
 export type StashGroup = ChangeGroup | 'untracked';
 export type StashDetails = Record<StashGroup, ChangedFile[]>;
 export type StashAction = { kind: 'save'; message: string; includeUntracked: boolean }
@@ -121,6 +121,8 @@ export type Titan = {
   branchMenu: (repository: string, branch: string, kind: 'branch' | 'remote') => Promise<void>;
   onRenameBranch: (listener: (repository: string, branch: string) => void) => () => void;
   onDeleteBranch: (listener: (repository: string, branch: string, kind: 'branch' | 'remote') => void) => () => void;
+  onCheckoutRemoteBranch: (listener: (repository: string, branch: string) => void) => () => void;
+  checkoutRemoteBranch: (repository: string, branch: string) => Promise<RepositoryUpdate & { branch: string; created: boolean }>;
   deleteLocalBranch: (repository: string, branch: string, expectedId: string, force: boolean) => Promise<RepositoryUpdate | { unmerged: true }>;
   remoteBranchTarget: (repository: string, branch: string) => Promise<RemoteBranchTarget>;
   deleteRemoteBranch: (repository: string, target: RemoteBranchTarget) => Promise<RepositoryUpdate>;

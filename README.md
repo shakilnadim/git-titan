@@ -10,7 +10,7 @@ Use **Open repository** to add a tab. Git Titan remembers the open tabs, their o
 
 On Windows, choose **Open WSL repository** to browse from your default distro’s home folder. Git Titan uses Git from the distro for repositories on `\\wsl.localhost\` and `\\wsl$\`, including folders opened with the standard picker. Install Git in the distro if needed.
 
-The toolbar below the repository tabs contains **Pull**, **Push**, **Stash**, and **New branch**. Use **New branch** to create and switch to a branch from the current checkout. Double-click a local branch to switch to it. Right-click a branch to copy its name or rename it if it is local.
+The toolbar below the repository tabs contains **Pull**, **Push**, **Stash**, and **New branch**. Use **New branch** to create and switch to a branch from the current checkout. Double-click a local branch to switch to it. Double-click a remote branch, or right-click it and choose **Check out branch**, to create a local branch with the same name that tracks it. If that local branch already tracks the remote branch, Git Titan switches to it instead. Right-click a branch to copy its name or rename it if it is local.
 
 Drag one local branch onto another and confirm to merge into the destination. If Git finds conflicts, the toolbar shows how many files need attention. Open a file under **Conflicted files** in **Local Changes** to compare both versions, choose a side, or edit the result. Each resolution is staged. Select **Commit merge** when the files are resolved, or select **Abort merge** in the toolbar to cancel the merge before committing.
 
