@@ -30,7 +30,7 @@ Use **Stash** to save staged and unstaged changes temporarily. Add a message or 
 
 ## Run locally
 
-Install Node.js 22.13 or later and make sure Git is on your PATH. From this directory, run:
+Install Node.js 26.13 (the current LTS) or later and make sure Git is on your PATH. From this directory, run:
 
 ```sh
 npm ci
@@ -50,7 +50,23 @@ npm ci
 npm run make:mac
 ```
 
-Electron Forge writes the DMG under `out/make/dmg/` for your Mac’s architecture. Open it and drag **Git Titan** into **Applications**. This build uses local ad hoc signing. For public distribution, configure Developer ID signing and Apple notarization.
+Electron Forge writes the DMG under `out/make/dmg/` for your Mac’s architecture. Open it and drag **Git Titan** into **Applications**.
+
+By default the app gets an ad hoc signature. When someone downloads it, macOS says it can’t verify the developer. To open it the first time, try to open **Git Titan**, then go to **System Settings** > **Privacy & Security** and select **Open Anyway**.
+
+To publish a build that opens without warnings, sign it with a Developer ID Application certificate from the Apple Developer Program and notarize it. Install the certificate in your login keychain, create an app-specific password for your Apple Account, and run:
+
+```sh
+export APPLE_SIGNING_IDENTITY="Developer ID Application: Your Name (TEAMID)"
+export APPLE_ID="you@example.com"
+export APPLE_APP_SPECIFIC_PASSWORD="xxxx-xxxx-xxxx-xxxx"
+export APPLE_TEAM_ID="TEAMID"
+npm run make:mac
+```
+
+## Build a Linux package
+
+On Ubuntu or Debian, run `npm run make:linux`. Electron Forge writes the package under `out/make/deb/`. Install it with `sudo apt install ./out/make/deb/x64/git-titan_<version>_amd64.deb`.
 
 ## Verify
 

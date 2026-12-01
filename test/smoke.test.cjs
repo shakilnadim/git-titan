@@ -1860,10 +1860,13 @@ test('generate editable commit messages with each installed CLI command', { time
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const repo = join(fixture, 'repo');
   const profile = join(fixture, 'profile');
-  const shims = process.platform === 'darwin' ? join(fixture, '.local', 'bin') : join(fixture, 'bin');
+  const windows = process.platform === 'win32';
+  const shims = windows ? join(fixture, 'bin') : join(fixture, '.local', 'bin');
+  const shellShims = join(fixture, 'shell-bin');
   const runner = join(fixture, 'agent.cjs');
   mkdirSync(profile);
   mkdirSync(shims, { recursive: true });
+  mkdirSync(shellShims);
   execFileSync('git', ['init', '-qb', 'main', repo]);
   const modified = join(repo, 'feature.txt');
   writeFileSync(modified, 'STAGED_EDIT @example\n');
@@ -1904,14 +1907,18 @@ if (agent === 'codex') {
     if (process.platform === 'win32') {
       writeFileSync(join(shims, `${name}.cmd`), `@"%TITAN_TEST_NODE%" "%TITAN_TEST_AGENT_SCRIPT%" ${name} %*\r\n`);
     } else {
-      writeFileSync(join(shims, name), `#!/bin/sh\nexec "$TITAN_TEST_NODE" "$TITAN_TEST_AGENT_SCRIPT" ${name} "$@"\n`, { mode: 0o700 });
+      // Copilot is only on the PATH that the login shell's startup file adds.
+      writeFileSync(join(name === 'copilot' ? shellShims : shims, name), `#!/bin/sh\nexec "$TITAN_TEST_NODE" "$TITAN_TEST_AGENT_SCRIPT" ${name} "$@"\n`, { mode: 0o700 });
     }
   }
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^path$/i.test(key)));
   env.PATH = [shims, process.env.PATH].join(delimiter);
-  if (process.platform === 'darwin') {
+  if (!windows) {
+    // Match an app started from Finder or a desktop launcher, which does not inherit the shell's PATH.
     env.HOME = fixture;
+    env.SHELL = '/bin/sh';
     env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+    writeFileSync(join(fixture, '.profile'), `PATH="${shellShims}:$PATH"\n`);
   }
   if (process.platform === 'win32') {
     const olderCodex = join(fixture, 'older codex');

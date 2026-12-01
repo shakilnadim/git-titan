@@ -10,7 +10,7 @@ import type { ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperati
 
 const page = 'titan://app/index.html';
 const dist = join(__dirname, '../../dist');
-const icon = join(dist, 'assets/git-titan.png');
+const icon = join(dist, process.platform === 'linux' ? 'assets/git-titan-macos.png' : 'assets/git-titan.png');
 let window: BrowserWindow | null = null;
 let session: TabSession = { tabs: [], activePath: null };
 let restoring: Promise<void> | undefined;

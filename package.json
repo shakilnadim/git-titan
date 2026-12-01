@@ -1,16 +1,19 @@
 {
   "name": "git-titan",
-  "version": "1.0.0",
+  "version": "0.1.0",
   "productName": "Git Titan",
   "description": "A desktop Git history and diff browser.",
   "private": true,
-  "engines": { "node": ">=22.13.0" },
+  "engines": {
+    "node": ">=26.13.0"
+  },
   "main": "dist-electron/electron/main.cjs",
   "scripts": {
     "build": "tsc -p tsconfig.electron.json && tsc -p tsconfig.json && vite build",
     "make:mac": "npm run build && electron-forge make --platform=darwin",
     "start": "npm run build && electron .",
-    "test": "npm run build && node --test"
+    "test": "npm run build && node --test",
+    "make:linux": "npm run build && electron-forge make --platform=linux"
   },
   "type": "commonjs",
   "dependencies": {
@@ -19,6 +22,7 @@
   },
   "devDependencies": {
     "@electron-forge/cli": "^8.0.1",
+    "@electron-forge/maker-deb": "^8.0.1",
     "@electron-forge/maker-dmg": "^8.0.1",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",

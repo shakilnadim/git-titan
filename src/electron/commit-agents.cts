@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -61,19 +62,41 @@ async function windowsCodexLauncher(env: NodeJS.ProcessEnv, cwd: string) {
   { launcher: fallback, version: '' }).launcher;
 }
 
+let shellPath: Promise<string> | undefined;
+
+// Apps started from Finder or a Linux desktop launcher do not get the PATH set up in the
+// user's shell startup files, where tools like nvm and ~/.local/bin are usually added.
+function loginShellPath() {
+  shellPath ??= new Promise((resolve) => {
+    const marker = '__GIT_TITAN_PATH__';
+    const child = execFile(process.env.SHELL || '/bin/sh', ['-ilc', `printf '%s%s%s' ${marker} "$PATH" ${marker}`],
+      { encoding: 'utf8', timeout: 5_000 }, (_error, stdout) => resolve(stdout?.split(marker)[1] ?? ''));
+    child.stdin?.end();
+  });
+  return shellPath;
+}
+
+async function unixSearchPath(inherited: string | undefined, agent: CommitAgent) {
+  const home = homedir();
+  const directories = [inherited, await loginShellPath(), join(home, '.local', 'bin'), join(home, 'bin'), '/usr/local/bin'];
+  if (process.platform === 'darwin') {
+    directories.push('/opt/homebrew/bin');
+    if (agent === 'codex') {
+      const bundled = 'ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS';
+      directories.push(join('/Applications', bundled), join(home, 'Applications', bundled));
+    }
+  } else {
+    directories.push('/snap/bin', '/home/linuxbrew/.linuxbrew/bin');
+  }
+  const unique = new Set(directories.flatMap((entry) => entry?.split(delimiter) ?? []).filter(Boolean));
+  return [...unique].join(delimiter);
+}
+
 async function runAgent(agent: CommitAgent, prompt: string, cwd: string) {
   const { label, args } = agents[agent];
   const windows = process.platform === 'win32';
   const inheritedEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
-  if (process.platform === 'darwin') {
-    // Finder launches with a system PATH that omits user and Homebrew installs.
-    const directories = [inheritedEnv.PATH, join(homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin'];
-    if (agent === 'codex') {
-      const bundled = 'ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS';
-      directories.push(join('/Applications', bundled), join(homedir(), 'Applications', bundled));
-    }
-    inheritedEnv.PATH = directories.filter(Boolean).join(delimiter);
-  }
+  if (!windows) inheritedEnv.PATH = await unixSearchPath(inheritedEnv.PATH, agent);
   const { env, executable } = agent === 'codex' && windows
     ? await windowsCodexLauncher(inheritedEnv, cwd) : { env: inheritedEnv, executable: undefined };
   // Windows npm launchers need cmd.exe. Its arguments are fixed and the staged data goes through stdin.
