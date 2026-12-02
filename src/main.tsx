@@ -30,7 +30,7 @@ type StashControls = {
   menu: (event: MouseEvent, entry: StashEntry) => void;
 };
 type SyncStatus = { branch: string; running?: RemoteAction; error?: string };
-type RepositoryForm = { mode: 'create'; name: string; start?: BranchStart } | { mode: 'rename'; oldName: string; name: string } | { mode: 'stash' };
+type RepositoryForm = { mode: 'create'; name: string; start?: BranchStart } | { mode: 'rename'; oldName: string; name: string };
 type BranchMerge = { source: string; destination: string; currentBranch: string };
 type BranchDeletion = { kind: 'branch'; name: string; id: string; force: boolean } | { kind: 'remote'; target: RemoteBranchTarget };
 type HistoryBadge = { kind: 'tag'; name: string } | { kind: 'branch'; name: string; local: boolean; remotes: string[] };
@@ -221,52 +221,21 @@ function saveSectionOpen(path: string, section: RepositorySection, open: boolean
   }
 }
 
-function StashSection({ stashes, selected, open, onOpenChange, showForm, closeForm, onSelect, controls }: {
+function StashSection({ stashes, selected, open, onOpenChange, onSelect, controls }: {
   stashes?: StashEntry[];
   selected?: StashEntry;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  showForm: boolean;
-  closeForm: () => void;
   onSelect: (entry: StashEntry) => void;
   controls: StashControls;
 }) {
-  const [draft, setDraft] = useState('');
-  const [includeUntracked, setIncludeUntracked] = useState(false);
   const { busy, run } = controls;
-  const section = useRef<HTMLDetailsElement>(null);
 
-  useEffect(() => {
-    if (showForm) section.current?.querySelector('input')?.focus();
-  }, [showForm]);
-
-  async function saveStash() {
-    if (await run({ kind: 'save', message: draft, includeUntracked })) {
-      closeForm();
-      setDraft('');
-      setIncludeUntracked(false);
-    }
-  }
-
-  return <details className="stash-section" ref={section} open={open || showForm} onToggle={(event) => {
+  return <details className="stash-section" open={open} onToggle={(event) => {
     const next = event.currentTarget.open;
-    if (next === (open || showForm)) return;
-    onOpenChange(next);
-    if (!next && showForm) closeForm();
+    if (next !== open) onOpenChange(next);
   }}>
     <summary>Stashes {stashes && <span>{stashes.length}</span>}</summary>
-    {showForm && <form className="branch-form stash-form" onSubmit={(event) => {
-      event.preventDefault();
-      void saveStash();
-    }}>
-      <label>Stash message (optional)<input type="text" value={draft} disabled={busy} onChange={(event) => setDraft(event.target.value)} /></label>
-      <label className="stash-option"><input type="checkbox" checked={includeUntracked} disabled={busy}
-        onChange={(event) => setIncludeUntracked(event.target.checked)} /> Include untracked files</label>
-      <div>
-        <button type="button" className="refresh-changes" disabled={busy} onClick={closeForm}>Cancel</button>
-        <button type="submit" className="refresh-changes" disabled={busy}>Save stash</button>
-      </div>
-    </form>}
     <ResizableList pane="stash">
       {stashes?.length ? <ul className="stash-list">
         {stashes.map((entry) => <li key={`${entry.selector}:${entry.id}`} onContextMenu={(event) => controls.menu(event, entry)}>
@@ -304,7 +273,7 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
   stashControls: StashControls;
   onError: (error: string) => void;
 }) {
-  const form = actionForm?.mode === 'stash' ? undefined : actionForm;
+  const form = actionForm;
   const branchName = form?.name ?? '';
   const [busy, setBusy] = useState(false);
   const [merge, setMerge] = useState<BranchMerge>();
@@ -505,9 +474,7 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
       </div>
     </form>}
     <StashSection stashes={stashes} selected={selectedStash} open={openSections.stash} onOpenChange={(open) => setSectionOpen('stash', open)}
-      showForm={actionForm?.mode === 'stash'}
-      onSelect={onSelectStash} controls={stashControls}
-      closeForm={() => setActionForm((current) => current?.mode === 'stash' ? undefined : current)} />
+      onSelect={onSelectStash} controls={stashControls} />
     {groups.map(({ label, kind }) => {
       const refs = repo.refs.filter((ref) => ref.kind === kind && (kind === 'tag' || ref.name.toLowerCase().includes(query)));
       const currentWithoutCommits = kind === 'branch' && !repo.head && repo.branch.toLowerCase().includes(query) ? repo.branch : '';
@@ -1780,9 +1747,9 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
         <button type="button" className="action-button" disabled={Boolean(syncing)} title={destination ? `Push to ${destination}` : undefined}
           onClick={onPush}><ActionIcon name="push" />{syncing === 'push' ? 'Pushing…' : 'Push'}</button>
       </div>
-      <button type="button" className="action-button" aria-expanded={actionForm?.mode === 'stash'} disabled={!repo.head || stashBusy || Boolean(syncing)}
+      <button type="button" className="action-button" disabled={!repo.head || stashBusy || Boolean(syncing)}
         title={!repo.head ? 'Create a commit before stashing changes.' : undefined}
-        onClick={() => setActionForm((current) => current?.mode === 'stash' ? undefined : { mode: 'stash' })}>
+        onClick={() => void runStash({ kind: 'save', message: '', includeUntracked: true })}>
         <ActionIcon name="stash" />Stash
       </button>
       {stash && <>

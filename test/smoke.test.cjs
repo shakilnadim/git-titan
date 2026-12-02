@@ -1403,11 +1403,6 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await references.locator('summary').filter({ hasText: 'Local branches' }).click();
     await references.locator('summary').filter({ hasText: 'Stashes' }).click();
     await references.getByRole('separator', { name: 'Resize stashes' }).waitFor({ state: 'hidden' });
-    const stashButton = page.getByRole('button', { name: 'Stash', exact: true });
-    await stashButton.click();
-    await page.getByRole('textbox', { name: 'Stash message (optional)' }).waitFor();
-    await references.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await references.getByRole('separator', { name: 'Resize stashes' }).waitFor({ state: 'hidden' });
     await openFolder(nested);
     await tabs.getByRole('button', { name: 'sample repo', exact: true, pressed: true }).waitFor();
     assert.equal((await form.boundingBox()).height, paneSizes.commit);
@@ -1698,9 +1693,6 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
     const diff = page.getByRole('region', { name: 'Diff viewer' });
     const closeDiff = diff.getByRole('button', { name: 'Close diff' });
     const localRow = history.getByRole('button', { name: 'Local Changes' });
-    const stashMessage = page.getByRole('textbox', { name: 'Stash message (optional)' });
-    const includeUntracked = page.getByRole('checkbox', { name: 'Include untracked files' });
-    const save = page.getByRole('button', { name: 'Save stash' });
     const notify = (message) => page.getByRole('status').filter({ hasText: message });
 
     git('stash', 'push', '-m', 'Created in terminal', '--include-untracked');
@@ -1716,17 +1708,14 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
     assert.ok(headers.y + headers.height < localBounds.y);
     await page.locator('.stash-section > summary').click();
     await stash.click();
-    await stashMessage.fill('Save everything');
-    await includeUntracked.check();
-    await save.click();
     await notify('Changes stashed.').waitFor();
     await local.getByText('No staged changes.').waitFor();
     await local.getByText('No unstaged changes.').waitFor();
     await localRow.getByText('0 files', { exact: true }).waitFor();
     assert.equal(git('status', '--porcelain=v2', '-z'), '');
     assert.equal(readFileSync(tracked, 'utf8'), context + 'Original\n');
-    const sidebarStash = stashSection.getByRole('button', { name: /On main: Save everything/ });
-    const graphStash = history.getByRole('button', { name: /On main: Save everything/ });
+    const sidebarStash = stashSection.getByRole('button', { name: /On main: WIP on main/ });
+    const graphStash = history.getByRole('button', { name: /On main: WIP on main/ });
     await sidebarStash.waitFor({ state: 'hidden' });
     await stashSection.locator('summary').click();
     await sidebarStash.click();
@@ -1775,23 +1764,23 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
     await applyStash.click();
     await notify('Stash applied.').waitFor();
     assert.equal(git('status', '--porcelain=v2', '-z'), originalStatus);
-    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
+    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: WIP on main');
     await localRow.click();
     await local.getByRole('button', { name: 'Unstage tracked.txt' }).waitFor();
 
     await stash.click();
-    await stashMessage.fill('Save tracked files');
-    assert.equal(await includeUntracked.isChecked(), false);
-    await save.click();
     await notify('Changes stashed.').waitFor();
-    assert.equal(git('status', '--porcelain'), '?? untracked.txt\n');
-    await history.getByRole('button', { name: /Save tracked files/ }).click();
+    assert.equal(git('status', '--porcelain'), '');
+    assert.deepEqual(git('stash', 'list', '--format=%gs').trim().split('\n'), ['On main: WIP on main', 'On main: WIP on main']);
+    await stashSection.locator('summary').click();
+    await stashSection.getByRole('button', { name: 'stash@{0} On main: WIP on main', exact: true }).click();
+    await stashSection.locator('summary').click();
     await popStash.click();
     await notify('Stash popped.').waitFor();
     await popStash.waitFor({ state: 'hidden' });
     assert.equal(await localRow.getAttribute('aria-pressed'), 'true');
     assert.equal(git('status', '--porcelain=v2', '-z'), originalStatus);
-    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
+    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: WIP on main');
     await local.getByRole('button', { name: 'Unstage tracked.txt' }).waitFor();
     await stashSection.locator('summary').click();
     await page.getByRole('button', { name: 'Pop stash@{0}' }).click();
@@ -1799,17 +1788,17 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
     await dialog.waitFor();
     await dialog.getByRole('button', { name: 'Close' }).click();
     assert.equal(await stashSection.getByRole('alert').count(), 0);
-    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
+    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: WIP on main');
 
     const beforeRemoval = git('status', '--porcelain=v2', '-z');
     const confirmRemove = page.getByRole('dialog', { name: 'Remove stash?' });
     await graphStash.click();
     await removeStash.click();
-    await confirmRemove.getByText(/stash@\{0\} · On main: Save everything/).waitFor();
+    await confirmRemove.getByText(/stash@\{0\} · On main: WIP on main/).waitFor();
     await confirmRemove.getByRole('button', { name: 'Cancel' }).click();
     await stashSection.getByRole('button', { name: 'Remove stash@{0}', exact: true }).click();
     await confirmRemove.getByRole('button', { name: 'Cancel' }).click();
-    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: Save everything');
+    assert.equal(git('stash', 'list', '--format=%gs').trim(), 'On main: WIP on main');
 
     for (const entry of [sidebarStash, graphStash]) {
       await app.evaluate(({ Menu }) => {
@@ -1820,7 +1809,7 @@ test('save, apply, pop and remove stashes from the desktop app', { timeout: 60_0
         };
       });
       await entry.click({ button: 'right' });
-      await confirmRemove.getByText(/Save everything/).waitFor();
+      await confirmRemove.getByText(/WIP on main/).waitFor();
       if (entry === sidebarStash) await confirmRemove.getByRole('button', { name: 'Cancel' }).click();
     }
     await confirmRemove.getByRole('button', { name: 'Remove stash', exact: true }).click();

@@ -1077,7 +1077,8 @@ export async function updateStashes(path: string, action: StashAction): Promise<
       if (typeof action.message !== 'string' || action.message.includes('\0') || typeof action.includeUntracked !== 'boolean') {
         throw new Error('Invalid stash options.');
       }
-      const message = action.message.trim();
+      const branch = await currentBranch(path);
+      const message = action.message.trim() || (branch ? `WIP on ${branch}` : 'WIP on detached HEAD');
       await git(path, ['stash', 'push', ...(action.includeUntracked ? ['--include-untracked'] : []), ...(message ? ['--message', message] : [])], options);
     } else {
       const entry = before.find(({ selector, id }) => selector === action.selector && id === action.id);
