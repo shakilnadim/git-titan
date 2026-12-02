@@ -3,7 +3,7 @@ import { appendFile, chmod, lstat, mkdtemp, open, readFile, realpath, rename, rm
 import { basename, dirname, extname, isAbsolute, join, posix, relative, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { scanConflictBlocks } from '../conflicts.js';
-import { keepSelectedHunkChanges, locateWholeFileHunks, parseTextHunks } from '../diff-hunks.js';
+import { invertHunk, keepSelectedHunkChanges, locateWholeFileHunks, parseTextHunks } from '../diff-hunks.js';
 import { exec, withCommandHistory } from './commands.cjs';
 import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
 import type { ChangedFile, ChangeGroup, Commit, CommitDetails, CommitOperation, ConflictDetails, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
@@ -696,7 +696,7 @@ export async function discardFile(path: string, target: DiscardFileTarget) {
   }
 }
 
-export async function discardHunk(path: string, target: DiscardHunkTarget) {
+async function localHunk(path: string, target: DiscardHunkTarget, rejectUnstagedOverlap: boolean) {
   if ((target?.group !== 'staged' && target?.group !== 'unstaged') ||
     typeof target.path !== 'string' || typeof target.hunk !== 'string' || !target.hunk) {
     throw new Error('Choose a hunk from a local file diff.');
@@ -708,19 +708,35 @@ export async function discardHunk(path: string, target: DiscardHunkTarget) {
     throw new Error('This hunk is no longer in the local diff. Review the current changes and try again.');
   }
   const staged = group === 'staged';
-  if (staged && changes.unstaged.some((change) => change.path === filePath || change.previousPath === filePath)) {
+  if (rejectUnstagedOverlap && staged && changes.unstaged.some((change) => change.path === filePath || change.previousPath === filePath)) {
     throw new Error('This file also has unstaged changes. Review them before discarding a staged hunk.');
   }
   const patch = parseTextHunks(await localTextPatch(path, file, staged));
   const match = patch?.hunks.find(({ text }) => text === hunk);
   if (!patch || !match) throw new Error('This hunk has changed. Review the current diff and try again.');
   if (lineOffsets !== undefined && !Array.isArray(lineOffsets)) throw new Error('Choose added or removed lines from this hunk.');
-  const selectedPatch = lineOffsets === undefined ? match.text : keepSelectedHunkChanges(match.text, lineOffsets);
+  return { staged, filePath, header: patch.header, hunk: match.text, lineOffsets };
+}
+
+const applyPatch = ['-c', 'apply.ignoreWhitespace=no', 'apply', '--unidiff-zero', '--whitespace=nowarn'];
+
+// Moves an unstaged hunk into the index, or a staged hunk back out of it. The working tree is untouched.
+export async function stageHunk(path: string, target: DiscardHunkTarget) {
+  const { staged, header, hunk, lineOffsets } = await localHunk(path, target, false);
+  // keepSelectedHunkChanges keeps the hunk's new side. Unstaging targets the index, which is the staged
+  // diff's new side. Staging targets the unstaged diff's old side, so invert the hunk first.
+  const selected = lineOffsets === undefined ? undefined : keepSelectedHunkChanges(staged ? hunk : invertHunk(hunk), lineOffsets);
+  const reverse = staged || selected !== undefined;
+  await git(path, [...applyPatch, '--cached', ...(reverse ? ['--reverse'] : []), '-'], { input: header + (selected ?? hunk), timeout: 120_000 });
+}
+
+export async function discardHunk(path: string, target: DiscardHunkTarget) {
+  const { staged, filePath, header, hunk, lineOffsets } = await localHunk(path, target, true);
+  const selectedPatch = lineOffsets === undefined ? hunk : keepSelectedHunkChanges(hunk, lineOffsets);
 
   // A preceding working-tree edit can leave stat data stale even when the contents match the index.
   if (staged) await git(path, ['add', '--refresh', '--', filePath]);
-  await git(path, ['-c', 'apply.ignoreWhitespace=no', 'apply', '--reverse', '--unidiff-zero', '--whitespace=nowarn',
-    ...(staged ? ['--index'] : []), '-'], { input: patch.header + selectedPatch, timeout: 120_000 });
+  await git(path, [...applyPatch, '--reverse', ...(staged ? ['--index'] : []), '-'], { input: header + selectedPatch, timeout: 120_000 });
 }
 
 export async function stageAll(path: string) {

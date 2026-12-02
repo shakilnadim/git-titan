@@ -67,6 +67,15 @@ export function locateWholeFileHunks(wholeFile: string, changes: string): TextDi
   return located;
 }
 
+// Swap a hunk's old and new sides so selections can be applied to the hunk's old side.
+export function invertHunk(hunk: string) {
+  const [header, ...body] = hunk.slice(0, -1).split('\n');
+  const range = hunkHeader.exec(header);
+  if (!range) throw new Error('Choose a hunk from a local file diff.');
+  const lines = body.map((line) => line[0] === '+' ? `-${line.slice(1)}` : line[0] === '-' ? `+${line.slice(1)}` : line);
+  return `@@ -${range[3]},${range[4] ?? 1} +${range[1]},${range[2] ?? 1} @@\n${lines.join('\n')}\n`;
+}
+
 export function keepSelectedHunkChanges(hunk: string, offsets: number[]) {
   const [header, ...body] = hunk.slice(0, -1).split('\n');
   const range = hunkHeader.exec(header);

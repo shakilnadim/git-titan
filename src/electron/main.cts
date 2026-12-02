@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, deleteLocalBranch, deleteRemoteBranch, discardFile, discardHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardFile, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, deleteLocalBranch, deleteRemoteBranch, discardFile, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardFile, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { BranchStart, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
@@ -377,6 +377,8 @@ app.whenReady().then(() => {
     mutate(event, path, () => discardFile(path, target)));
   ipcMain.handle('repo:discard-hunk', (event, path: string, target: DiscardHunkTarget) =>
     mutate(event, path, () => discardHunk(path, target)));
+  ipcMain.handle('repo:stage-hunk', (event, path: string, target: DiscardHunkTarget) =>
+    mutate(event, path, () => stageHunk(path, target)));
 
   ipcMain.handle('repo:commit', (event, path: string, message: string) => mutate(event, path, async () => {
     await createCommit(path, message);

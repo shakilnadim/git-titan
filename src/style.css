@@ -380,7 +380,8 @@ button.reference[data-merge-target] { background: var(--selection); box-shadow: 
 .patch:has(.hunk-controls) { container-type: inline-size; }
 .patch .hunk-controls { position: sticky; inset-inline-start: 0; display: flex; grid-column: 1 / -1; inline-size: 100cqi; align-items: center; justify-content: space-between; gap: 9px; padding-inline-end: 9px; }
 .hunk-controls > .patch-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.patch .discard-hunk { flex: none; margin-block: 2px; padding-block: 1px; font-family: system-ui, sans-serif; }
+.hunk-controls > .hunk-buttons { display: flex; flex: none; gap: 6px; }
+.patch .hunk-button { flex: none; margin-block: 2px; padding-block: 1px; font-family: system-ui, sans-serif; }
 .patch-line-select { display: inline-grid; place-items: center; width: 15px; height: 1em; margin-inline-end: 5px; vertical-align: middle; }
 .patch-line-select input { width: 12px; height: 12px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .patch-row[data-selected] .patch-text { box-shadow: inset 2px 0 currentColor; }

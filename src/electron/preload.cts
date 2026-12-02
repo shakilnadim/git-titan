@@ -45,6 +45,7 @@ const titan: Titan = {
   prepareDiscardFile: (path, group, file) => ipcRenderer.invoke('repo:prepare-discard-file', path, group, file),
   discardFile: (path, target) => ipcRenderer.invoke('repo:discard-file', path, target),
   discardHunk: (path, target) => ipcRenderer.invoke('repo:discard-hunk', path, target),
+  stageHunk: (path, target) => ipcRenderer.invoke('repo:stage-hunk', path, target),
   diff: (path, id, fileIndex, wholeFile) => ipcRenderer.invoke('repo:diff', path, id, fileIndex, wholeFile),
   changes: (path, manual) => ipcRenderer.invoke('repo:changes', path, manual),
   localLineStats: (path) => ipcRenderer.invoke('repo:local-line-stats', path),

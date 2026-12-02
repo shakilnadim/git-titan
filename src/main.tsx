@@ -694,13 +694,14 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
   </section>;
 }
 
-function FileDiff({ path, file, conflict, onClose, onDiscard, onDiscardHunk }: {
+function FileDiff({ path, file, conflict, onClose, onDiscard, onDiscardHunk, onStageHunk }: {
   path: string;
   file: FileSelection;
   conflict?: ReactNode;
   onClose: () => void;
   onDiscard?: () => void;
   onDiscardHunk?: SelectHunk;
+  onStageHunk?: SelectHunk;
 }) {
   const [wholeFile, setWholeFile] = useState(false);
   const group = 'stashId' in file ? file.stashGroup : 'group' in file ? file.group : undefined;
@@ -719,7 +720,7 @@ function FileDiff({ path, file, conflict, onClose, onDiscard, onDiscardHunk }: {
         title={`${closeLabel} (Esc)`} autoFocus onClick={onClose} />
     </div>
     {conflict ?? <Patch key={String(wholeFile)} load={loadPatch} wholeFile={wholeFile} live={'group' in file}
-      onDiscardHunk={onDiscardHunk} />}
+      onDiscardHunk={onDiscardHunk} onStageHunk={onStageHunk} stageLabel={group === 'staged' ? 'Unstage' : 'Stage'} />}
   </section>;
 }
 
@@ -732,17 +733,19 @@ function ImageVersion({ label, source }: { label: string; source: string }) {
   </figure>;
 }
 
-function Patch({ load, wholeFile, live = false, onDiscardHunk }: {
+function Patch({ load, wholeFile, live = false, onDiscardHunk, onStageHunk, stageLabel = 'Stage' }: {
   load: (automatic?: boolean) => Promise<FileDiff>;
   wholeFile: boolean;
   live?: boolean;
   onDiscardHunk?: SelectHunk;
+  onStageHunk?: SelectHunk;
+  stageLabel?: 'Stage' | 'Unstage';
 }) {
   const [diff, setDiff] = useState<FileDiff>();
   const [error, setError] = useState('');
   const [lineLimit, setLineLimit] = useState(5_000);
   const [selection, setSelection] = useState<{ patch: string; hunks: Map<string, number[]> }>();
-  const canDiscardHunks = Boolean(onDiscardHunk);
+  const canDiscardHunks = Boolean(onDiscardHunk || onStageHunk);
   const hunks = useMemo(() => {
     if (!canDiscardHunks) return;
     if (wholeFile) return typeof diff === 'object' && 'text' in diff ? diff.hunks : undefined;
@@ -864,8 +867,12 @@ function Patch({ load, wholeFile, live = false, onDiscardHunk }: {
     return <Fragment key={lineIndex}>
       {discardableHunk && <span className="hunk hunk-controls">
         <span className="patch-text" title={discardableHunk.header}>{discardableHunk.header}</span>
-        <button type="button" className="refresh-changes danger-button discard-hunk"
-          onClick={() => onDiscardHunk?.(discardableHunk.text, selected)}>{selected ? 'Discard Selected Lines' : 'Discard Hunk'}</button>
+        <span className="hunk-buttons">
+          {onStageHunk && <button type="button" className="refresh-changes hunk-button"
+            onClick={() => onStageHunk(discardableHunk.text, selected)}>{`${stageLabel} ${selected ? 'Selected Lines' : 'Hunk'}`}</button>}
+          {onDiscardHunk && <button type="button" className="refresh-changes danger-button hunk-button discard-hunk"
+            onClick={() => onDiscardHunk(discardableHunk.text, selected)}>{selected ? 'Discard Selected Lines' : 'Discard Hunk'}</button>}
+        </span>
       </span>}
       <span className={`patch-row ${tone}`} data-selected={checked ? '' : undefined}>
         <span className="patch-number" title={before !== undefined ? `Old line ${before}` : undefined}>{before}</span>
@@ -1601,12 +1608,18 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     }
   }
 
-  async function discardLocalHunk(target: DiscardHunkTarget) {
+  async function changeLocalHunk(target: DiscardHunkTarget, stage = false) {
     setHunkToDiscard(undefined);
     setDiscardingFile(true);
     try {
-      await window.titan.discardHunk(repo.path, target);
-      showSuccess(target.lineOffsets ? `Discarded selected lines in ${target.path}.` : `Discarded hunk in ${target.path}.`);
+      if (stage) {
+        await window.titan.stageHunk(repo.path, target);
+        const verb = target.group === 'staged' ? 'Unstaged' : 'Staged';
+        showSuccess(target.lineOffsets ? `${verb} selected lines in ${target.path}.` : `${verb} hunk in ${target.path}.`);
+      } else {
+        await window.titan.discardHunk(repo.path, target);
+        showSuccess(target.lineOffsets ? `Discarded selected lines in ${target.path}.` : `Discarded hunk in ${target.path}.`);
+      }
     } catch (reason) {
       setSidebarError(message(reason));
     } finally {
@@ -1828,6 +1841,9 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
           onDiscardHunk={canDiscardHunk ? (hunk, lineOffsets) => setHunkToDiscard({
             group: editableDiff.group, path: editableDiff.path, hunk, lineOffsets,
           }) : undefined}
+          onStageHunk={canDiscardHunk ? (hunk, lineOffsets) => void changeLocalHunk({
+            group: editableDiff.group, path: editableDiff.path, hunk, lineOffsets,
+          }, true) : undefined}
           conflict={isConflict ? <ConflictResolver repo={repo.path} file={file.path} onResolved={() => conflictResolved(file)} onError={setSidebarError} /> : undefined} />}
       </div>
       <PaneDivider pane="details" />
@@ -1853,7 +1869,7 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     </Popup>}
     {hunkToDiscard && <Popup heading={`${discardHunkLabel}?`} onDismiss={() => setHunkToDiscard(undefined)} actions={<>
       <button className="open-button secondary" type="button" autoFocus onClick={() => setHunkToDiscard(undefined)}>Cancel</button>
-      <button className="open-button danger-button" type="button" onClick={() => void discardLocalHunk(hunkToDiscard)}>{discardHunkLabel}</button>
+      <button className="open-button danger-button" type="button" onClick={() => void changeLocalHunk(hunkToDiscard)}>{discardHunkLabel}</button>
     </>}>
       {hunkToDiscard.lineOffsets ? `Discard the selected lines from this ${hunkToDiscard.group} hunk in `
         : `Discard this ${hunkToDiscard.group} hunk in `}

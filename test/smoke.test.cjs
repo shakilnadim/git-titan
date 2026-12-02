@@ -2097,8 +2097,8 @@ test('discard selected local changes from the file menu and diff', { timeout: 25
     const placement = await hunkButtons.first().evaluate((button) => {
       const patch = button.closest('.patch');
       return {
-        directlyAboveChange: button.parentElement.nextElementSibling.matches('.patch-row.addition, .patch-row.deletion'),
-        headerBesideButton: button.previousElementSibling.textContent.startsWith('@@ '),
+        directlyAboveChange: button.closest('.hunk-controls').nextElementSibling.matches('.patch-row.addition, .patch-row.deletion'),
+        headerBesideButton: button.closest('.hunk-controls').firstElementChild.textContent.startsWith('@@ '),
         overflows: patch.scrollWidth > patch.clientWidth,
         rightGap: patch.getBoundingClientRect().left + patch.clientWidth - button.getBoundingClientRect().right,
       };
@@ -2157,6 +2157,86 @@ test('discard selected local changes from the file menu and diff', { timeout: 25
     const remaining = original.with(18, 'Staged two').join('\n');
     assert.equal(read('hunks.txt'), remaining);
     assert.equal(git('show', ':hunks.txt'), remaining);
+  } finally {
+    await app.close();
+  }
+});
+
+test('stage and unstage hunks and selected lines from the diff', { timeout: 25_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-stage-hunk-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  const write = (name, content) => writeFileSync(join(repo, name), `${content}\n`);
+  execFileSync('git', ['init', '-qb', 'main', repo]);
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'commit.gpgsign', 'false');
+  const original = Array.from({ length: 40 }, (_, index) => `Original line ${index + 1}`);
+  write('hunks.txt', original.join('\n'));
+  git('add', '.');
+  git('commit', '-qm', 'Initial');
+  const working = original.with(1, 'Work one').with(2, 'Work neighbor').with(30, 'Work two');
+  write('hunks.txt', working.join('\n'));
+  const index = () => git('show', ':hunks.txt');
+  const worktree = working.join('\n');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    const local = page.getByRole('complementary', { name: 'Local changes' });
+    const staged = local.getByRole('region', { name: 'Staged files', exact: true });
+    const unstaged = local.getByRole('region', { name: 'Unstaged files', exact: true });
+    const file = (group, name) => group.locator('button.file').filter({ hasText: name });
+    const diff = page.getByRole('region', { name: 'Diff viewer' });
+    const button = (name) => diff.getByRole('button', { name, exact: true });
+    const check = (name) => diff.getByRole('checkbox', { name, exact: true }).check();
+    const status = (text) => page.getByRole('status').filter({ hasText: text }).waitFor();
+
+    await file(unstaged, 'hunks.txt').click();
+    await button('Stage Hunk').nth(1).waitFor();
+    assert.equal(await button('Discard Hunk').count(), 2);
+    const sideBySide = await button('Stage Hunk').first().evaluate((stage) => stage.nextElementSibling?.textContent);
+    assert.equal(sideBySide, 'Discard Hunk');
+
+    await button('Stage Hunk').first().click();
+    await status('Staged hunk in hunks.txt.');
+    await diff.getByText('+Work one', { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(index(), original.with(1, 'Work one').with(2, 'Work neighbor').join('\n'));
+    assert.equal(git('show', 'HEAD:hunks.txt'), original.join('\n'));
+
+    // Staging only the addition keeps the removed line in the index.
+    await check('Select added line 31');
+    await button('Stage Selected Lines').click();
+    await status('Staged selected lines in hunks.txt.');
+    const partlyStaged = [...original.with(1, 'Work one').with(2, 'Work neighbor').slice(0, 31), 'Work two', ...original.slice(31)];
+    await diff.getByText('-Original line 31', { exact: true }).waitFor();
+    await diff.getByText('+Work two', { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(index(), partlyStaged.join('\n'));
+
+    await button('Stage Hunk').click();
+    await file(unstaged, 'hunks.txt').waitFor({ state: 'hidden' });
+    assert.equal(index(), worktree);
+
+    await file(staged, 'hunks.txt').click();
+    await button('Unstage Hunk').nth(1).waitFor();
+    assert.equal(await button('Stage Hunk').count(), 0);
+    await check('Select removed line 2');
+    await check('Select added line 2');
+    await button('Unstage Selected Lines').click();
+    await status('Unstaged selected lines in hunks.txt.');
+    await diff.getByText('+Work one', { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(index(), original.with(2, 'Work neighbor').with(30, 'Work two').join('\n'));
+
+    await button('Unstage Hunk').nth(1).click();
+    await status('Unstaged hunk in hunks.txt.');
+    await diff.getByText('+Work two', { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(index(), original.with(2, 'Work neighbor').join('\n'));
+    assert.equal(readFileSync(join(repo, 'hunks.txt'), 'utf8'), `${worktree}\n`);
   } finally {
     await app.close();
   }

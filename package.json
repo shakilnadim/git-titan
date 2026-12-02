@@ -1,6 +1,6 @@
 {
   "name": "git-titan",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "productName": "Git Titan",
   "description": "A desktop Git history and diff browser.",
   "private": true,

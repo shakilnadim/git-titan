@@ -107,6 +107,7 @@ export type Titan = {
   prepareDiscardFile: (repository: string, group: ChangeGroup, file: string) => Promise<DiscardFileTarget>;
   discardFile: (repository: string, target: DiscardFileTarget) => Promise<void>;
   discardHunk: (repository: string, target: DiscardHunkTarget) => Promise<void>;
+  stageHunk: (repository: string, target: DiscardHunkTarget) => Promise<void>;
   diff: (repository: string, id: string, fileIndex: number, wholeFile?: boolean) => Promise<FileDiff>;
   changes: (repository: string, manual?: boolean) => Promise<LocalChanges>;
   localLineStats: (repository: string) => Promise<LocalLineStats>;
