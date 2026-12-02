@@ -6,7 +6,7 @@ import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
 import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, deleteLocalBranch, deleteRemoteBranch, discardFile, discardHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardFile, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
-import type { ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
+import type { BranchStart, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
 const dist = join(__dirname, '../../dist');
@@ -57,6 +57,15 @@ async function searchCommits(path: string, run: () => Promise<Commit[]>) {
     searchedCommits.set(path, commits);
   }
   return results;
+}
+
+function branchStartRevision(event: IpcMainInvokeEvent, path: string, start: BranchStart) {
+  if (start?.kind === 'commit') return requireCommit(event, path, start.name).id;
+  const kind = start?.kind;
+  if ((kind !== 'branch' && kind !== 'remote') || !requireRepository(event, path).refs.some((ref) => ref.kind === kind && ref.name === start.name)) {
+    throw new Error('This branch is no longer in the repository list.');
+  }
+  return `refs/${kind === 'branch' ? 'heads' : 'remotes'}/${start.name}`;
 }
 
 function hasBranch(repo: Repository, name: string, kind: 'branch' | 'remote') {
@@ -235,7 +244,7 @@ app.whenReady().then(() => {
     const actions: [CommitOperation, string][] = [['revert', 'Revert commit…'], ['cherry-pick', 'Cherry-pick commit…']];
     Menu.buildFromTemplate([
       { id: 'create-branch-from-commit', label: 'Create branch here…', click: () => {
-        if (!owner.isDestroyed()) owner.webContents.send('repo:create-branch-requested', path, commit.id);
+        if (!owner.isDestroyed()) owner.webContents.send('repo:create-branch-requested', path, { kind: 'commit', name: commit.id });
       } },
       { type: 'separator' },
       ...actions.map(([operation, label]): MenuItemConstructorOptions => ({ id: operation, label, click: () => {
@@ -380,9 +389,9 @@ app.whenReady().then(() => {
     return withCommandHistory(path, () => generateCommitMessage(path, agent));
   });
 
-  ipcMain.handle('repo:switch-branch', (event, path: string, branch: string, create: boolean, start?: string) => mutate(event, path, async () => {
+  ipcMain.handle('repo:switch-branch', (event, path: string, branch: string, create: boolean, start?: BranchStart) => mutate(event, path, async () => {
     if (typeof create !== 'boolean') throw new Error('Invalid branch action.');
-    await switchBranch(path, branch, create, start === undefined ? undefined : requireCommit(event, path, start).id);
+    await switchBranch(path, branch, create, start === undefined ? undefined : branchStartRevision(event, path, start));
     return reloadRepository(path);
   }));
 
@@ -393,6 +402,11 @@ app.whenReady().then(() => {
     const items: MenuItemConstructorOptions[] = [
       { id: 'copy-branch-name', label: 'Copy branch name', click: () => clipboard.writeText(branch) },
     ];
+    if (repo.refs.some((ref) => ref.kind === kind && ref.name === branch)) {
+      items.push({ id: 'create-branch-from-branch', label: 'Create branch here…', click: () => {
+        if (!owner.isDestroyed()) owner.webContents.send('repo:create-branch-requested', path, { kind, name: branch });
+      } });
+    }
     if (kind === 'remote') items.push({ id: 'checkout-remote-branch', label: 'Check out branch', click: () => {
       if (!owner.isDestroyed()) owner.webContents.send('repo:checkout-remote-requested', path, branch);
     } });

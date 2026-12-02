@@ -1065,10 +1065,10 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     const renameField = references.getByRole('textbox', { name: 'New branch name' });
     const rename = references.getByRole('button', { name: 'Rename', exact: true });
     assert.deepEqual(await chooseBranchAction(topicBranch, 'copy-branch-name'), {
-      labels: ['Copy branch name', 'Rename branch', 'Delete branch…'], disabled: ['delete-local-branch'], copied: 'topic/titan',
+      labels: ['Copy branch name', 'Create branch here…', 'Rename branch', 'Delete branch…'], disabled: ['delete-local-branch'], copied: 'topic/titan',
     });
     assert.deepEqual(await chooseBranchAction(references.getByRole('button', { name: 'origin/main', exact: true }), 'copy-branch-name'), {
-      labels: ['Copy branch name', 'Delete remote branch…'], disabled: [], copied: 'origin/main',
+      labels: ['Copy branch name', 'Create branch here…', 'Check out branch', 'Delete remote branch…'], disabled: [], copied: 'origin/main',
     });
     await chooseBranchAction(topicBranch, 'rename-branch');
     assert.equal(await renameField.inputValue(), 'topic/titan');
@@ -1090,6 +1090,18 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     const archiveBranch = references.getByRole('button', { name: 'topic/archive', exact: true });
     await archiveBranch.waitFor();
     assert.equal(git('branch', '--show-current').trim(), 'main');
+
+    for (const [source, created] of [['feature', 'from-feature'], ['origin/main', 'from-origin']]) {
+      await chooseBranchAction(references.getByRole('button', { name: source, exact: true }), 'create-branch-from-branch');
+      await references.getByText(source, { exact: true }).and(references.locator('.branch-form-start strong')).waitFor();
+      await branchName.fill(created);
+      await createBranch.click();
+      await currentBranch(created).waitFor();
+      assert.equal(git('rev-parse', 'HEAD').trim(), git('rev-parse', source).trim());
+      assert.throws(() => git('rev-parse', '--abbrev-ref', `${created}@{upstream}`));
+      await mainBranch.dblclick();
+      await currentBranch('main').waitFor();
+    }
 
     const uniqueTip = git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Unique local work').trim();
     git('update-ref', 'refs/heads/unmerged-work', uniqueTip);

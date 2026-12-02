@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { ChangeGroup, CommandEntry, CommitOperation, Titan } from '../shared.js';
+import type { BranchStart, ChangeGroup, CommandEntry, CommitOperation, Titan } from '../shared.js';
 
 const titan: Titan = {
   isMac: process.platform === 'darwin',
@@ -57,8 +57,8 @@ const titan: Titan = {
   commit: (path, message) => ipcRenderer.invoke('repo:commit', path, message),
   generateCommitMessage: (path, agent) => ipcRenderer.invoke('repo:generate-commit-message', path, agent),
   switchBranch: (path, branch, create, start) => ipcRenderer.invoke('repo:switch-branch', path, branch, create, start),
-  onCreateBranchFromCommit: (listener) => {
-    const handle = (_event: unknown, path: string, id: string) => listener(path, id);
+  onCreateBranchFrom: (listener) => {
+    const handle = (_event: unknown, path: string, start: BranchStart) => listener(path, start);
     ipcRenderer.on('repo:create-branch-requested', handle);
     return () => { ipcRenderer.off('repo:create-branch-requested', handle); };
   },
