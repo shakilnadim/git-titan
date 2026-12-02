@@ -119,7 +119,7 @@ function parseCommits(history: string) {
 async function loadHistory(path: string, state: Awaited<ReturnType<typeof repositoryState>>): Promise<Repository> {
   // ponytail: load one bounded page. Search can find commits beyond it.
   const commits = parseCommits(await git(path, [
-    'log', '--branches', '--remotes', '--tags', '--topo-order', ...logOptions, `--max-count=${historyLimit + 1}`,
+    'log', '--branches', '--remotes', '--tags', '--author-date-order', ...logOptions, `--max-count=${historyLimit + 1}`,
     ...(state.head ? [state.head] : []), '--',
   ]));
   return { path, name: basename(path), wslDistro: wslLocation(path)?.distro, ...state, commits: commits.slice(0, historyLimit), hasOlderCommits: commits.length > historyLimit };
@@ -135,13 +135,14 @@ export async function findCommitsBySha(path: string, query: string) {
     return type === 'commit' && objectId.test(id) ? [id] : [];
   });
   if (!commits.length) return [];
-  return parseCommits(await git(path, ['log', '--no-walk', ...logOptions, ...commits.slice(0, 100), '--']));
+  return parseCommits(await git(path, ['log', '--no-walk', ...logOptions, ...commits.slice(0, 100), '--']))
+    .sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
 }
 
 export async function findCommitsByMessage(repo: Repository, query: string) {
   if (!query.trim() || query.includes('\0')) throw new Error('Enter a commit message to search for.');
   return parseCommits(await git(repo.path, [
-    'log', '--branches', '--remotes', '--tags', ...logOptions, '--max-count=100', '--fixed-strings', '--regexp-ignore-case',
+    'log', '--branches', '--remotes', '--tags', '--author-date-order', ...logOptions, '--max-count=100', '--fixed-strings', '--regexp-ignore-case',
     `--grep=${query}`, ...(repo.head ? [repo.head] : []), '--',
   ]));
 }
