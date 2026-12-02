@@ -233,9 +233,15 @@ app.whenReady().then(() => {
     const owner = requireWindow(event);
     const commit = requireCommit(event, path, id);
     const actions: [CommitOperation, string][] = [['revert', 'Revert commit…'], ['cherry-pick', 'Cherry-pick commit…']];
-    Menu.buildFromTemplate(actions.map(([operation, label]) => ({ id: operation, label, click: () => {
-      if (!owner.isDestroyed()) owner.webContents.send('repo:commit-operation-requested', path, commit.id, operation);
-    } }))).popup({ window: owner });
+    Menu.buildFromTemplate([
+      { id: 'create-branch-from-commit', label: 'Create branch here…', click: () => {
+        if (!owner.isDestroyed()) owner.webContents.send('repo:create-branch-requested', path, commit.id);
+      } },
+      { type: 'separator' },
+      ...actions.map(([operation, label]): MenuItemConstructorOptions => ({ id: operation, label, click: () => {
+        if (!owner.isDestroyed()) owner.webContents.send('repo:commit-operation-requested', path, commit.id, operation);
+      } })),
+    ]).popup({ window: owner });
   });
 
   ipcMain.handle('repo:commit-operation', (event, path: string, action: CommitOperationAction) => mutate(event, path, async () => {
@@ -374,9 +380,9 @@ app.whenReady().then(() => {
     return withCommandHistory(path, () => generateCommitMessage(path, agent));
   });
 
-  ipcMain.handle('repo:switch-branch', (event, path: string, branch: string, create: boolean) => mutate(event, path, async () => {
+  ipcMain.handle('repo:switch-branch', (event, path: string, branch: string, create: boolean, start?: string) => mutate(event, path, async () => {
     if (typeof create !== 'boolean') throw new Error('Invalid branch action.');
-    await switchBranch(path, branch, create);
+    await switchBranch(path, branch, create, start === undefined ? undefined : requireCommit(event, path, start).id);
     return reloadRepository(path);
   }));
 

@@ -56,7 +56,12 @@ const titan: Titan = {
   unstageAll: (path) => ipcRenderer.invoke('repo:unstage-all', path),
   commit: (path, message) => ipcRenderer.invoke('repo:commit', path, message),
   generateCommitMessage: (path, agent) => ipcRenderer.invoke('repo:generate-commit-message', path, agent),
-  switchBranch: (path, branch, create) => ipcRenderer.invoke('repo:switch-branch', path, branch, create),
+  switchBranch: (path, branch, create, start) => ipcRenderer.invoke('repo:switch-branch', path, branch, create, start),
+  onCreateBranchFromCommit: (listener) => {
+    const handle = (_event: unknown, path: string, id: string) => listener(path, id);
+    ipcRenderer.on('repo:create-branch-requested', handle);
+    return () => { ipcRenderer.off('repo:create-branch-requested', handle); };
+  },
   branchMenu: (path, branch, kind) => ipcRenderer.invoke('repo:branch-menu', path, branch, kind),
   onRenameBranch: (listener) => {
     const handle = (_event: unknown, path: string, branch: string) => listener(path, branch);

@@ -117,7 +117,8 @@ export type Titan = {
   unstageAll: (repository: string) => Promise<void>;
   commit: (repository: string, message: string) => Promise<RepositoryUpdate>;
   generateCommitMessage: (repository: string, agent: CommitAgent) => Promise<CommitDraft>;
-  switchBranch: (repository: string, branch: string, create: boolean) => Promise<RepositoryUpdate>;
+  switchBranch: (repository: string, branch: string, create: boolean, start?: string) => Promise<RepositoryUpdate>;
+  onCreateBranchFromCommit: (listener: (repository: string, id: string) => void) => () => void;
   branchMenu: (repository: string, branch: string, kind: 'branch' | 'remote') => Promise<void>;
   onRenameBranch: (listener: (repository: string, branch: string) => void) => () => void;
   onDeleteBranch: (listener: (repository: string, branch: string, kind: 'branch' | 'remote') => void) => () => void;

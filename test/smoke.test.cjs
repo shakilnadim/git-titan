@@ -582,6 +582,22 @@ test('revert and cherry-pick commits from the desktop app', { timeout: 45_000 },
     assert.equal(git('rev-parse', 'HEAD^'), beforeMerge);
     assert.equal(readFileSync(portableFile, 'utf8'), 'Portable change\n');
     assert.throws(() => readFileSync(join(repo, 'side.txt')), { code: 'ENOENT' });
+
+    await app.evaluate(({ Menu }) => {
+      const popup = Menu.prototype.popup;
+      Menu.prototype.popup = function () {
+        Menu.prototype.popup = popup;
+        this.getMenuItemById('create-branch-from-commit').click();
+      };
+    });
+    await row(base).click({ button: 'right' });
+    const sidebar = page.getByRole('complementary', { name: 'Repository references' });
+    await sidebar.getByText(base.slice(0, 7), { exact: true }).waitFor();
+    await sidebar.getByRole('textbox', { name: 'Branch name' }).fill('from-base');
+    await sidebar.getByRole('button', { name: 'Create', exact: true }).click();
+    await sidebar.getByRole('button', { name: 'from-base', exact: true }).waitFor();
+    assert.equal(git('branch', '--show-current'), 'from-base');
+    assert.equal(git('rev-parse', 'HEAD'), base);
   } finally {
     await app.close();
   }

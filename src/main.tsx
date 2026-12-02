@@ -30,7 +30,7 @@ type StashControls = {
   menu: (event: MouseEvent, entry: StashEntry) => void;
 };
 type SyncStatus = { branch: string; running?: RemoteAction; error?: string };
-type RepositoryForm = { mode: 'create'; name: string } | { mode: 'rename'; oldName: string; name: string } | { mode: 'stash' };
+type RepositoryForm = { mode: 'create'; name: string; start?: string } | { mode: 'rename'; oldName: string; name: string } | { mode: 'stash' };
 type BranchMerge = { source: string; destination: string; currentBranch: string };
 type BranchDeletion = { kind: 'branch'; name: string; id: string; force: boolean } | { kind: 'remote'; target: RemoteBranchTarget };
 type HistoryBadge = { kind: 'tag'; name: string } | { kind: 'branch'; name: string; local: boolean; remotes: string[] };
@@ -340,6 +340,11 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
     setActionForm({ mode: 'rename', oldName: branch, name: branch });
   }), [repo.path, busy, setActionForm]);
 
+  useEffect(() => window.titan.onCreateBranchFromCommit((path, id) => {
+    if (path !== repo.path || busy) return;
+    setActionForm({ mode: 'create', name: '', start: id });
+  }), [repo.path, busy, setActionForm]);
+
   useEffect(() => window.titan.onDeleteBranch((path, branch, kind) => {
     if (path !== repo.path || busy) return;
     if (kind === 'remote') {
@@ -428,7 +433,8 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
     if (form.mode === 'rename') {
       if (name !== form.oldName) void changeBranch(() => window.titan.renameBranch(repo.path, form.oldName, name), 'rename');
     } else {
-      void changeBranch(() => window.titan.switchBranch(repo.path, name, true), 'create');
+      const { start } = form;
+      void changeBranch(() => window.titan.switchBranch(repo.path, name, true, start), 'create');
     }
   }
 
@@ -482,10 +488,13 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
     </Popup>}
     {form && <form className="branch-form" onSubmit={(event) => { event.preventDefault(); submitBranch(); }}>
       <label>{form.mode === 'rename' ? 'New branch name' : 'Branch name'}
-        <input key={form.mode} type="text" autoFocus required value={branchName} disabled={busy}
+        <input key={`${form.mode}:${form.mode === 'create' ? form.start ?? '' : ''}`} type="text" autoFocus required value={branchName} disabled={busy}
           onFocus={(event) => { if (form.mode === 'rename') event.currentTarget.select(); }}
           onChange={(event) => setActionForm({ ...form, name: event.target.value })} />
       </label>
+      {form.mode === 'create' && form.start && <p className="branch-form-start">
+        From <code>{form.start.slice(0, 7)}</code> {repo.commits.find(({ id }) => id === form.start)?.subject}
+      </p>}
       <div>
         <button className="refresh-changes" type="button" disabled={busy} onClick={() => setActionForm(undefined)}>Cancel</button>
         <button className="refresh-changes" type="submit" disabled={busy || !branchName.trim() || (form.mode === 'rename' && branchName.trim() === form.oldName)}>

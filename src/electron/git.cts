@@ -761,10 +761,11 @@ async function assertCanSwitchBranches(path: string) {
   if (await getCommitOperation(path)) throw new Error('Continue or abort the commit operation before switching branches.');
 }
 
-export async function switchBranch(path: string, branch: string, create: boolean) {
+export async function switchBranch(path: string, branch: string, create: boolean, start?: string) {
   await assertCanSwitchBranches(path);
   await validateBranchName(path, branch);
-  await git(path, ['switch', '--no-guess', '--no-overwrite-ignore', ...(create ? ['-c', branch] : ['--', branch])], { timeout: 120_000 });
+  if (start !== undefined && (!create || !objectId.test(start))) throw new Error('Choose a commit to create the branch from.');
+  await git(path, ['switch', '--no-guess', '--no-overwrite-ignore', ...(create ? ['-c', branch, ...(start ? [start] : [])] : ['--', branch])], { timeout: 120_000 });
 }
 
 export async function renameBranch(path: string, branch: string, newName: string) {

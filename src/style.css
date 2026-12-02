@@ -168,6 +168,8 @@ kbd .shortcut-symbol { font: 600 15px/1 system-ui, sans-serif; }
 .branch-form { display: grid; gap: 8px; padding: 10px 13px; border-bottom: 1px solid var(--line); }
 .branch-form label { display: grid; gap: 5px; }
 .branch-form > div { display: flex; justify-content: flex-end; gap: 6px; }
+.branch-form-start { margin: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.branch-form-start code { font-family: var(--mono); }
 .stash-form { padding-inline: 14px; }
 .stash-form .stash-option { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .stash-option input { margin: 0; accent-color: var(--accent); }
