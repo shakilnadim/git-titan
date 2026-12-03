@@ -221,6 +221,45 @@ function saveSectionOpen(path: string, section: RepositorySection, open: boolean
   }
 }
 
+type RefFolder = { name: string; path: string; folders: RefFolder[]; refs: Ref[] };
+
+function buildRefTree(refs: readonly Ref[]): RefFolder {
+  const root: RefFolder = { name: '', path: '', folders: [], refs: [] };
+  for (const ref of refs) {
+    const parts = ref.name.split('/');
+    let folder = root;
+    for (const part of parts.slice(0, -1)) {
+      const path = folder.path ? `${folder.path}/${part}` : part;
+      let child = folder.folders.find((entry) => entry.name === part);
+      if (!child) {
+        child = { name: part, path, folders: [], refs: [] };
+        folder.folders.push(child);
+      }
+      folder = child;
+    }
+    folder.refs.push(ref);
+  }
+  return root;
+}
+
+function readCollapsedFolders(path: string) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(`git-titan.collapsed-folders.${path}`) ?? '[]');
+    if (Array.isArray(saved)) return new Set(saved.filter((entry): entry is string => typeof entry === 'string'));
+  } catch {
+    // Use the default when storage is unavailable.
+  }
+  return new Set<string>();
+}
+
+function saveCollapsedFolders(path: string, folders: ReadonlySet<string>) {
+  try {
+    localStorage.setItem(`git-titan.collapsed-folders.${path}`, JSON.stringify([...folders]));
+  } catch {
+    // Keep the setting in memory for the current session.
+  }
+}
+
 function StashSection({ stashes, selected, open, onOpenChange, onSelect, controls }: {
   stashes?: StashEntry[];
   selected?: StashEntry;
@@ -286,6 +325,7 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
     remote: readSectionOpen(repo.path, 'remote'),
     tag: readSectionOpen(repo.path, 'tag'),
   }));
+  const [collapsedFolders, setCollapsedFolders] = useState(() => readCollapsedFolders(repo.path));
   const dragSource = useRef<string | null>(null);
   const currentBranchButton = useRef<HTMLButtonElement>(null);
   const available = new Set(repo.commits.map(({ id }) => id));
@@ -297,6 +337,15 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
       currentBranchButton.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
   }, [repo.branch, openSections.branch, query]);
+
+  function toggleFolder(key: string) {
+    setCollapsedFolders((current) => {
+      const next = new Set(current);
+      if (!next.delete(key)) next.add(key);
+      saveCollapsedFolders(repo.path, next);
+      return next;
+    });
+  }
 
   function setSectionOpen(section: ReferenceSection, open: boolean) {
     if (openSections[section] === open) return;
@@ -429,6 +478,75 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
     }
   }
 
+  function renderRef(ref: Ref, depth: number) {
+        const local = ref.kind === 'branch';
+        const branch = ref.kind !== 'tag';
+        const current = local && ref.name === repo.branch;
+        const pressed = !current && selectedBranch?.kind === ref.kind && selectedBranch.name === ref.name && selectedBranch.id === ref.id;
+        const visible = available.has(ref.id);
+        return <button className="reference" key={ref.name} style={depth ? { paddingLeft: 13 + depth * 14 } : undefined}
+          aria-label={ref.name} ref={current ? currentBranchButton : undefined} type="button" data-merge-target={local && dropTarget === ref.name ? '' : undefined}
+          disabled={local ? busy : !branch && !visible} aria-current={(current || (!branch && ref.id === selected)) ? 'true' : undefined}
+          aria-pressed={branch && !current ? pressed : undefined}
+          title={local ? `${ref.name} · ${current ? 'Current branch' : 'Double-click or press Enter to switch'} · Drag onto a local branch to merge`
+            : branch ? `${ref.name} · Double-click or press Enter to check out${visible ? '' : ' · Outside the loaded history'}`
+              : visible ? ref.name : `${ref.name} is outside the loaded history`}
+          draggable={local && !busy}
+          onDragStart={local ? (event) => {
+            dragSource.current = ref.name;
+            event.dataTransfer.effectAllowed = 'move';
+            event.dataTransfer.setData(branchDragType, ref.name);
+          } : undefined}
+          onDragEnd={local ? endBranchDrag : undefined}
+          onDragOver={local ? (event) => {
+            if (busy || !dragSource.current || dragSource.current === ref.name || !event.dataTransfer.types.includes(branchDragType)) return;
+            event.preventDefault();
+            event.dataTransfer.dropEffect = 'move';
+            setDropTarget(ref.name);
+          } : undefined}
+          onDragLeave={local ? (event) => {
+            if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+            setDropTarget((target) => target === ref.name ? undefined : target);
+          } : undefined}
+          onDrop={local ? (event) => {
+            const source = event.dataTransfer.getData(branchDragType);
+            if (busy || !source || source !== dragSource.current || source === ref.name) return;
+            event.preventDefault();
+            setMerge({ source, destination: ref.name, currentBranch: repo.branch });
+            endBranchDrag();
+          } : undefined}
+          onClick={(event) => {
+            if (local && event.detail === 0 && !current) void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch');
+            else if (ref.kind === 'remote' && event.detail === 0) void checkoutRemoteBranch(ref.name);
+            else onSelect(ref, visible);
+          }}
+          onDoubleClick={local && !current ? () => void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch')
+            : ref.kind === 'remote' ? () => void checkoutRemoteBranch(ref.name) : undefined}
+          onContextMenu={ref.kind === 'tag' ? undefined : (event) => void openBranchMenu(event, ref.name, local ? 'branch' : 'remote')}>
+          <span className={`ref-icon ${ref.kind}`} aria-hidden="true">{ref.kind === 'tag' ? '◇' : '⑂'}</span>
+          <span className="truncate">{depth ? ref.name.slice(ref.name.lastIndexOf('/') + 1) : ref.name}</span>
+          {current && <span className="head-dot" aria-hidden="true" />}
+        </button>;
+  }
+
+  function renderFolder(folder: RefFolder, kind: 'branch' | 'remote', depth: number): ReactNode[] {
+    return [
+      ...folder.folders.map((child) => {
+        const key = `${kind}:${child.path}`;
+        const expanded = Boolean(query) || !collapsedFolders.has(key);
+        return <Fragment key={`folder:${child.path}`}>
+          <button type="button" className="reference ref-folder" aria-expanded={expanded} title={child.path}
+            style={{ paddingLeft: 13 + depth * 14 }} onClick={() => { if (!query) toggleFolder(key); }}>
+            <span className="folder-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+            <span className="truncate">{child.name}</span>
+          </button>
+          {expanded && renderFolder(child, kind, depth + 1)}
+        </Fragment>;
+      }),
+      ...folder.refs.map((ref) => renderRef(ref, depth)),
+    ];
+  }
+
   return <aside className="sidebar" aria-label="Repository references">
     <div className="pane-heading">References</div>
     <div className="branch-search">
@@ -492,55 +610,7 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
             <span className="truncate">{currentWithoutCommits}</span>
             <span className="head-dot" role="img" aria-label="Current branch" />
           </button>}
-          {refs.map((ref) => {
-            const local = ref.kind === 'branch';
-            const branch = ref.kind !== 'tag';
-            const current = local && ref.name === repo.branch;
-            const pressed = !current && selectedBranch?.kind === ref.kind && selectedBranch.name === ref.name && selectedBranch.id === ref.id;
-            const visible = available.has(ref.id);
-            return <button className="reference" key={ref.name} ref={current ? currentBranchButton : undefined} type="button" data-merge-target={local && dropTarget === ref.name ? '' : undefined}
-              disabled={local ? busy : !branch && !visible} aria-current={(current || (!branch && ref.id === selected)) ? 'true' : undefined}
-              aria-pressed={branch && !current ? pressed : undefined}
-              title={local ? `${ref.name} · ${current ? 'Current branch' : 'Double-click or press Enter to switch'} · Drag onto a local branch to merge`
-                : branch ? `${ref.name} · Double-click or press Enter to check out${visible ? '' : ' · Outside the loaded history'}`
-                  : visible ? ref.name : `${ref.name} is outside the loaded history`}
-              draggable={local && !busy}
-              onDragStart={local ? (event) => {
-                dragSource.current = ref.name;
-                event.dataTransfer.effectAllowed = 'move';
-                event.dataTransfer.setData(branchDragType, ref.name);
-              } : undefined}
-              onDragEnd={local ? endBranchDrag : undefined}
-              onDragOver={local ? (event) => {
-                if (busy || !dragSource.current || dragSource.current === ref.name || !event.dataTransfer.types.includes(branchDragType)) return;
-                event.preventDefault();
-                event.dataTransfer.dropEffect = 'move';
-                setDropTarget(ref.name);
-              } : undefined}
-              onDragLeave={local ? (event) => {
-                if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
-                setDropTarget((target) => target === ref.name ? undefined : target);
-              } : undefined}
-              onDrop={local ? (event) => {
-                const source = event.dataTransfer.getData(branchDragType);
-                if (busy || !source || source !== dragSource.current || source === ref.name) return;
-                event.preventDefault();
-                setMerge({ source, destination: ref.name, currentBranch: repo.branch });
-                endBranchDrag();
-              } : undefined}
-              onClick={(event) => {
-                if (local && event.detail === 0 && !current) void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch');
-                else if (ref.kind === 'remote' && event.detail === 0) void checkoutRemoteBranch(ref.name);
-                else onSelect(ref, visible);
-              }}
-              onDoubleClick={local && !current ? () => void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch')
-                : ref.kind === 'remote' ? () => void checkoutRemoteBranch(ref.name) : undefined}
-              onContextMenu={ref.kind === 'tag' ? undefined : (event) => void openBranchMenu(event, ref.name, local ? 'branch' : 'remote')}>
-              <span className={`ref-icon ${ref.kind}`} aria-hidden="true">{ref.kind === 'tag' ? '◇' : '⑂'}</span>
-              <span className="truncate">{ref.name}</span>
-              {current && <span className="head-dot" aria-hidden="true" />}
-            </button>;
-          })}
+          {kind === 'tag' ? refs.map((ref) => renderRef(ref, 0)) : renderFolder(buildRefTree(refs), kind, 0)}
         </ResizableList>
       </details>;
     })}

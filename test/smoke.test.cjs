@@ -1027,7 +1027,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     }
     const branchName = references.getByRole('textbox', { name: 'Branch name' });
     const createBranch = references.getByRole('button', { name: 'Create', exact: true });
-    const currentBranch = (name) => references.locator('button[aria-current="true"]').getByText(name, { exact: true });
+    const currentBranch = (name) => references.locator('button[aria-current="true"]').and(references.getByRole('button', { name, exact: true }));
     const originalHead = git('rev-parse', 'HEAD');
     await merge.click();
     git('switch', '-c', 'terminal/topic');
@@ -1062,6 +1062,13 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     assert.equal(git('branch', '--show-current').trim(), 'topic/titan');
     assert.equal(git('rev-parse', 'HEAD'), originalHead);
     const topicBranch = references.getByRole('button', { name: 'topic/titan', exact: true });
+    const topicFolder = references.getByRole('button', { name: 'topic', exact: true });
+    assert.equal(await topicFolder.getAttribute('aria-expanded'), 'true');
+    assert.equal(await topicBranch.locator('.truncate').innerText(), 'titan');
+    await topicFolder.click();
+    await topicBranch.waitFor({ state: 'hidden' });
+    await topicFolder.click();
+    await topicBranch.waitFor();
     const renameField = references.getByRole('textbox', { name: 'New branch name' });
     const rename = references.getByRole('button', { name: 'Rename', exact: true });
     assert.deepEqual(await chooseBranchAction(topicBranch, 'copy-branch-name'), {
