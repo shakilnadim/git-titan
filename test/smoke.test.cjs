@@ -2317,3 +2317,196 @@ test('close file views with Escape and refresh open local diffs after edits', { 
     await app.close();
   }
 });
+
+test('edit commit and stash messages from the desktop app', { timeout: 45_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-edit-messages-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const write = (file, content) => writeFileSync(join(repo, file), `${content}\n`);
+  git('init', '-qb', 'main');
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.autocrlf', 'false');
+  write('a.txt', 'A');
+  git('add', '.');
+  git('commit', '-qm', 'First commit');
+  write('b.txt', 'B');
+  git('add', '.');
+  git('commit', '-qm', 'Second commit', '-m', 'Body text');
+  const second = git('rev-parse', 'HEAD');
+  write('c.txt', 'C');
+  git('add', '.');
+  git('commit', '-qm', 'Third commit');
+  const third = git('rev-parse', 'HEAD');
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  git('switch', '-qc', 'other', 'HEAD~2');
+  write('other.txt', 'Other');
+  git('add', '.');
+  git('commit', '-qm', 'Other branch commit');
+  const otherCommit = git('rev-parse', 'HEAD');
+  git('switch', '-q', 'main');
+  for (const name of ['one', 'two', 'three']) {
+    write('stashed.txt', name);
+    git('add', 'stashed.txt');
+    git('stash', 'push', '-q', '-m', `Stash ${name}`);
+  }
+  const stashIds = git('stash', 'list', '--format=%H').split('\n');
+  write('staged.txt', 'Staged work');
+  git('add', 'staged.txt');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository' }).click();
+    const row = (id) => page.locator(`[data-commit-id="${id}"]`);
+    async function menu(id, open) {
+      await app.evaluate(({ Menu }, id) => {
+        globalThis.lastMenuItem = undefined;
+        const popup = Menu.prototype.popup;
+        Menu.prototype.popup = function () {
+          Menu.prototype.popup = popup;
+          globalThis.lastMenuItem = { enabled: this.getMenuItemById(id).enabled };
+          if (globalThis.lastMenuItem.enabled) this.getMenuItemById(id).click();
+        };
+      }, id);
+      await open();
+      for (;;) {
+        const item = await app.evaluate(() => globalThis.lastMenuItem);
+        if (item) return item;
+        await new Promise((done) => setTimeout(done, 20));
+      }
+    }
+
+    await row(otherCommit).waitFor();
+    assert.deepEqual(await menu('edit-commit-message', () => row(otherCommit).click({ button: 'right' })), { enabled: false });
+
+    const dialog = page.getByRole('dialog', { name: 'Edit commit message' });
+    await menu('edit-commit-message', () => row(second).click({ button: 'right' }));
+    const field = dialog.getByRole('textbox', { name: 'Commit message' });
+    assert.equal(await field.inputValue(), 'Second commit\n\nBody text');
+    await dialog.getByText(/rewritten too/).waitFor();
+    await field.fill('Second commit, reworded\n\nNew body  \n\n\n');
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('status').filter({ hasText: 'Commit message updated.' }).waitFor();
+    assert.equal(git('log', '-1', '--format=%B', 'HEAD~1'), 'Second commit, reworded\n\nNew body');
+    assert.equal(git('log', '-1', '--format=%s'), 'Third commit');
+    assert.equal(git('rev-parse', 'HEAD^{tree}'), tree);
+    assert.notEqual(git('rev-parse', 'HEAD'), third);
+    assert.notEqual(git('rev-parse', 'HEAD~1'), second);
+    assert.equal(git('rev-parse', 'HEAD~2'), git('rev-parse', 'other~1'));
+    assert.equal(git('status', '--porcelain'), 'A  staged.txt');
+    await row(git('rev-parse', 'HEAD~1')).and(page.locator('[aria-pressed="true"]')).waitFor();
+
+    const head = git('rev-parse', 'HEAD');
+    await menu('edit-commit-message', () => row(head).click({ button: 'right' }));
+    assert.equal(await dialog.getByText(/rewritten too/).count(), 0);
+    await field.fill('Third commit, reworded');
+    await page.keyboard.press('Control+Enter');
+    await page.getByRole('status').filter({ hasText: 'Commit message updated.' }).last().waitFor();
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+    assert.equal(git('log', '-1', '--format=%B'), 'Third commit, reworded');
+    assert.equal(git('rev-parse', 'HEAD~1'), git('rev-parse', `${head}~1`));
+    assert.equal(git('status', '--porcelain'), 'A  staged.txt');
+
+    const stashDialog = page.getByRole('dialog', { name: 'Edit stash message' });
+    const stashRow = page.locator('[data-stash-selector="stash@{1}"]').first();
+    await menu('rename-stash', () => stashRow.click({ button: 'right' }));
+    const stashField = stashDialog.getByRole('textbox', { name: 'Stash message' });
+    assert.equal(await stashField.inputValue(), 'On main: Stash two');
+    await stashField.fill('Renamed stash');
+    await stashDialog.getByRole('button', { name: 'Save' }).click();
+    await page.getByRole('status').filter({ hasText: 'Stash message updated.' }).waitFor();
+    assert.equal(git('stash', 'list', '--format=%gs'), 'On main: Stash three\nRenamed stash\nOn main: Stash one');
+    assert.deepEqual(git('stash', 'list', '--format=%H').split('\n'), stashIds);
+  } finally {
+    await app.close();
+  }
+});
+
+test('force push with lease after editing a pushed commit message', { timeout: 45_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-force-push-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const origin = join(fixture, 'origin.git');
+  const repo = join(fixture, 'repo');
+  const peer = join(fixture, 'peer');
+  const run = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const configure = (cwd) => {
+    run(cwd, 'config', 'user.name', 'Titan Test');
+    run(cwd, 'config', 'user.email', 'titan@example.test');
+    run(cwd, 'config', 'commit.gpgsign', 'false');
+  };
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  execFileSync('git', ['clone', '-q', origin, repo], { stdio: 'ignore' });
+  configure(repo);
+  writeFileSync(join(repo, 'a.txt'), 'A\n');
+  run(repo, 'add', '.');
+  run(repo, 'commit', '-qm', 'Typo in mesage');
+  run(repo, 'push', '-q', '-u', 'origin', 'main');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository' }).click();
+    const push = page.getByRole('group', { name: 'Repository actions' }).getByRole('button', { name: 'Push', exact: true });
+    const alert = page.locator('.notice.error');
+    const forceButton = alert.getByRole('button', { name: 'Force push with lease…' });
+    const confirm = page.getByRole('dialog', { name: 'Force push?' });
+    async function editHead(text) {
+      const head = run(repo, 'rev-parse', 'HEAD');
+      await app.evaluate(({ Menu }) => {
+        const popup = Menu.prototype.popup;
+        Menu.prototype.popup = function () {
+          Menu.prototype.popup = popup;
+          this.getMenuItemById('edit-commit-message').click();
+        };
+      });
+      await page.locator(`[data-commit-id="${head}"]`).click({ button: 'right' });
+      const dialog = page.getByRole('dialog', { name: 'Edit commit message' });
+      await dialog.getByRole('textbox', { name: 'Commit message' }).fill(text);
+      await dialog.getByRole('button', { name: 'Save' }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await page.waitForFunction((old) => document.querySelector('.commit-row[aria-pressed="true"]')?.getAttribute('data-commit-id') !== old, head);
+      assert.equal(run(repo, 'log', '-1', '--format=%s'), text);
+    }
+
+    await editHead('Typo in message');
+    await push.click();
+    await alert.filter({ hasText: /non-fast-forward/ }).waitFor();
+    await alert.getByText('Your branch and origin/main have diverged.').waitFor();
+    await forceButton.click();
+    await confirm.getByText('origin/main', { exact: true }).waitFor();
+    await confirm.getByRole('button', { name: 'Cancel' }).click();
+    assert.equal(run(origin, 'log', '-1', '--format=%s', 'main'), 'Typo in mesage');
+    await forceButton.click();
+    await confirm.getByRole('button', { name: 'Force push', exact: true }).click();
+    await page.getByRole('status').filter({ hasText: 'Force push complete.' }).waitFor();
+    assert.equal(run(origin, 'log', '-1', '--format=%s', 'main'), 'Typo in message');
+    assert.equal(run(origin, 'rev-parse', 'main'), run(repo, 'rev-parse', 'HEAD'));
+    assert.equal(await alert.count(), 0);
+
+    // Someone else pushes after our last fetch: the lease protects their commit.
+    execFileSync('git', ['clone', '-q', origin, peer], { stdio: 'ignore' });
+    configure(peer);
+    writeFileSync(join(peer, 'b.txt'), 'B\n');
+    run(peer, 'add', '.');
+    run(peer, 'commit', '-qm', 'Peer work');
+    run(peer, 'push', '-q', 'origin', 'main');
+    await editHead('Typo in message, again');
+    await push.click();
+    await forceButton.click();
+    await confirm.getByRole('button', { name: 'Force push', exact: true }).click();
+    await alert.filter({ hasText: /stale info/ }).waitFor();
+    assert.equal(run(origin, 'log', '-1', '--format=%s', 'main'), 'Peer work');
+  } finally {
+    await app.close();
+  }
+});

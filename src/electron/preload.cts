@@ -25,6 +25,12 @@ const titan: Titan = {
     return () => { ipcRenderer.off('repo:commit-operation-requested', handle); };
   },
   commitOperation: (path, action) => ipcRenderer.invoke('repo:commit-operation', path, action),
+  onEditCommitMessage: (listener) => {
+    const handle = (_event: unknown, path: string, id: string) => listener(path, id);
+    ipcRenderer.on('repo:edit-commit-message-requested', handle);
+    return () => { ipcRenderer.off('repo:edit-commit-message-requested', handle); };
+  },
+  editCommitMessage: (path, id, message, branch, head) => ipcRenderer.invoke('repo:edit-commit-message', path, id, message, branch, head),
   findCommitsBySha: (path, query) => ipcRenderer.invoke('search:sha', path, query),
   findCommitsByMessage: (path, query) => ipcRenderer.invoke('search:message', path, query),
   trackedFiles: (path) => ipcRenderer.invoke('search:files', path),
@@ -87,13 +93,18 @@ const titan: Titan = {
   mergeBranches: (path, source, destination, expectedBranch, squash) => ipcRenderer.invoke('repo:merge-branches', path, source, destination, expectedBranch, squash),
   abortMerge: (path, expected, squash) => ipcRenderer.invoke('repo:abort-merge', path, expected, squash),
   pullRequestSources: (path, manual) => ipcRenderer.invoke('repo:pull-request-sources', path, manual),
-  syncBranch: (path, action, branch, remote) => ipcRenderer.invoke('repo:sync-branch', path, action, branch, remote),
+  syncBranch: (path, action, branch, remote, lease) => ipcRenderer.invoke('repo:sync-branch', path, action, branch, remote, lease),
   refresh: (path) => ipcRenderer.invoke('repo:refresh', path),
   stashMenu: (path, selector, id) => ipcRenderer.invoke('repo:stash-menu', path, selector, id),
   onRemoveStash: (listener) => {
     const handle = (_event: unknown, path: string, selector: string, id: string) => listener(path, selector, id);
     ipcRenderer.on('repo:remove-stash-requested', handle);
     return () => { ipcRenderer.off('repo:remove-stash-requested', handle); };
+  },
+  onRenameStash: (listener) => {
+    const handle = (_event: unknown, path: string, selector: string, id: string) => listener(path, selector, id);
+    ipcRenderer.on('repo:rename-stash-requested', handle);
+    return () => { ipcRenderer.off('repo:rename-stash-requested', handle); };
   },
   stash: (path, action) => ipcRenderer.invoke('repo:stash', path, action),
   stashDetails: (path, id) => ipcRenderer.invoke('repo:stash-details', path, id),

@@ -16,7 +16,7 @@ const commitFormat = `--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%(trailers:key=${
 const logOptions = ['--no-show-signature', '--no-notes', '--no-decorate', '--encoding=UTF-8', '-z', commitFormat];
 
 async function git(folder: string, args: string[], options: {
-  onExitOne?: 'empty' | 'diff' | 'missing'; input?: string; timeout?: number; network?: boolean; literalPathspecs?: boolean;
+  onExitOne?: 'empty' | 'diff' | 'missing'; input?: string | Buffer; timeout?: number; network?: boolean; literalPathspecs?: boolean;
   locale?: 'C'; encoding?: 'latin1';
 } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -913,12 +913,85 @@ export async function finishCommitOperation(path: string, pending: PendingCommit
   await git(path, ['-c', 'core.editor=true', current.operation, `--${action}`], { timeout: 120_000 });
 }
 
-export async function syncBranch(path: string, action: RemoteAction, expectedBranch: string, chosenRemote?: string) {
+export async function isOnCheckout(path: string, id: string) {
+  return (await git(path, ['merge-base', '--is-ancestor', id, 'HEAD'], { onExitOne: 'missing' })) !== 'missing';
+}
+
+export async function editCommitMessage(path: string, commit: Commit, message: string, branch: string, head: string) {
+  if (typeof message !== 'string' || message.includes('\0')) throw new Error('Enter a valid commit message.');
+  // Apply Git's default commit cleanup: trailing whitespace and repeated blank lines are removed.
+  const text = await git(path, ['stripspace'], { input: message });
+  if (!text.trim()) throw new Error('Enter a commit message.');
+  const [checkedOutBranch, checkedOutHead, busy, mergeHead, squash, operation] = await Promise.all([
+    currentBranch(path), git(path, ['rev-parse', '--verify', '--quiet', 'HEAD'], { onExitOne: 'empty' }),
+    hasGitState(path, ['rebase-merge', 'rebase-apply', 'sequencer']), currentMergeHead(path), squashMessage(path), getCommitOperation(path),
+  ]);
+  if (busy || mergeHead || squash.text !== undefined || operation) {
+    throw new Error('Finish the Git operation in progress before editing a commit message.');
+  }
+  if (!checkedOutHead || checkedOutHead.trim() !== head || checkedOutBranch !== branch) {
+    throw new Error('The checkout changed. Review the current branch and try again.');
+  }
+  if (!(await isOnCheckout(path, commit.id))) throw new Error('Only commits on the checked-out branch can be edited.');
+
+  // Rewrite the commit and every descendant up to HEAD without touching the index or working tree.
+  // Trees stay the same, so HEAD keeps its content and only the commit objects change.
+  const descendants = (await git(path, ['rev-list', '--reverse', '--topo-order', '--ancestry-path', `${commit.id}..${head}`, '--']))
+    .split(/\r?\n/).filter(Boolean);
+  const committer = (await git(path, ['var', 'GIT_COMMITTER_IDENT'])).trim();
+  const rewritten = new Map<string, string>();
+  for (const id of [commit.id, ...descendants]) {
+    const raw = await git(path, ['cat-file', 'commit', id], { encoding: 'latin1' });
+    const split = raw.indexOf('\n\n');
+    const header = split < 0 ? raw.replace(/\n$/, '') : raw.slice(0, split);
+    const body = split < 0 ? '' : raw.slice(split + 2);
+    const fields = header.split('\n').reduce<string[]>((entries, line) => {
+      if (line.startsWith(' ') && entries.length) entries[entries.length - 1] += `\n${line}`;
+      else entries.push(line);
+      return entries;
+    }, []);
+    const reworded = id === commit.id;
+    const kept = fields.flatMap((field) => {
+      const [name, value] = [field.slice(0, field.indexOf(' ')), field.slice(field.indexOf(' ') + 1)];
+      if (name === 'parent') return [`parent ${rewritten.get(value) ?? value}`];
+      if (name === 'committer') return [`committer ${committer}`];
+      // Signatures no longer match the rewritten content.
+      if (name === 'gpgsig' || name === 'gpgsig-sha256') return [];
+      if (name === 'encoding' && reworded) return [];
+      return [field];
+    });
+    const object = Buffer.concat([
+      Buffer.from(`${kept.join('\n')}\n\n`, 'latin1'),
+      reworded ? Buffer.from(text, 'utf8') : Buffer.from(body, 'latin1'),
+    ]);
+    rewritten.set(id, (await git(path, ['hash-object', '-t', 'commit', '-w', '--stdin'], { input: object })).trim());
+  }
+  const tip = rewritten.get(descendants.at(-1) ?? commit.id)!;
+  const ref = branch ? [`refs/heads/${branch}`] : ['--no-deref', 'HEAD'];
+  await git(path, ['update-ref', '-m', `edit commit message: ${commit.id}`, ...ref, tip, head]);
+  return rewritten.get(commit.id)!;
+}
+
+export async function divergedUpstream(path: string, branch: string) {
+  // The remote-tracking commit becomes the lease, so a force push fails if the remote moved since the last fetch.
+  const [upstream, local] = (await git(path, ['for-each-ref', '--format=%(upstream)%00%(objectname)', `refs/heads/${branch}`])).trim().split('\0');
+  if (!upstream?.startsWith('refs/remotes/') || !local) return undefined;
+  const tracking = await git(path, ['rev-parse', '--verify', '--quiet', `${upstream}^{commit}`], { onExitOne: 'empty' });
+  if (!tracking.trim()) return undefined;
+  const contained = await git(path, ['merge-base', '--is-ancestor', tracking.trim(), local], { onExitOne: 'missing' });
+  return contained === 'missing' ? tracking.trim() : undefined;
+}
+
+export async function syncBranch(path: string, action: RemoteAction, expectedBranch: string, chosenRemote?: string, lease?: string) {
   const branch = await currentBranch(path);
   if (!branch) throw new Error('Check out a local branch before pushing or pulling.');
   if (branch !== expectedBranch) throw new Error('The checked-out branch has changed. Check the current branch and try again.');
   const { remotes, upstream } = await remoteSettings(path, branch);
   const network = { network: true, timeout: 120_000 };
+
+  if (lease !== undefined && (action !== 'push' || typeof lease !== 'string' || !objectId.test(lease) || !upstream || chosenRemote)) {
+    throw new Error('Force push needs the branch upstream and the remote commit it replaces.');
+  }
 
   if (action === 'pull') {
     if (!upstream) throw new Error('This branch needs an upstream before it can be pulled.');
@@ -934,7 +1007,7 @@ export async function syncBranch(path: string, action: RemoteAction, expectedBra
     throw new Error('Create a commit on this branch before pushing.');
   }
   await git(path, [
-    'push', '--no-force', '--no-mirror', '--no-follow-tags', '--recurse-submodules=no',
+    'push', ...(lease ? [`--force-with-lease=${upstream!.ref}:${lease}`] : ['--no-force']), '--no-mirror', '--no-follow-tags', '--recurse-submodules=no',
     ...(upstream ? [] : ['--set-upstream']), '--', remote, `${source}:${upstream?.ref ?? source}`,
   ], network);
 }
@@ -1080,6 +1153,8 @@ export async function updateStashes(path: string, action: StashAction): Promise<
       const branch = await currentBranch(path);
       const message = action.message.trim() || (branch ? `WIP on ${branch}` : 'WIP on detached HEAD');
       await git(path, ['stash', 'push', ...(action.includeUntracked ? ['--include-untracked'] : []), ...(message ? ['--message', message] : [])], options);
+    } else if (action.kind === 'rename') {
+      await renameStash(path, before, action, options);
     } else {
       const entry = before.find(({ selector, id }) => selector === action.selector && id === action.id);
       if (!entry) throw new Error('The stash list has changed. Select the stash again.');
@@ -1096,6 +1171,33 @@ export async function updateStashes(path: string, action: StashAction): Promise<
   if (action.kind === 'apply') return { stashes, feedback: 'Stash applied.' };
   if (action.kind === 'pop') return { stashes, feedback: 'Stash popped.' };
   if (action.kind === 'drop') return { stashes, feedback: 'Stash removed.' };
+  if (action.kind === 'rename') return { stashes, feedback: 'Stash message updated.' };
   const saved = before.length !== stashes.length || before[0]?.id !== stashes[0]?.id;
   return { stashes, feedback: saved ? 'Changes stashed.' : 'No changes to stash.' };
+}
+
+async function renameStash(path: string, stashes: StashEntry[], action: Extract<StashAction, { kind: 'rename' }>, options: { timeout: number; literalPathspecs: boolean }) {
+  if (typeof action.message !== 'string' || /[\0\r\n]/.test(action.message) || !action.message.trim()) throw new Error('Enter a stash message.');
+  const index = stashes.findIndex(({ selector, id }) => selector === action.selector && id === action.id);
+  if (index < 0) throw new Error('The stash list has changed. Select the stash again.');
+  // Git cannot rename a stash entry, so the entries above it are dropped and stored again in order.
+  const moved = stashes.slice(0, index + 1);
+  let dropped = 0;
+  let failure: unknown;
+  try {
+    for (; dropped < moved.length; dropped++) await git(path, ['stash', 'drop', '--quiet', '--', 'stash@{0}'], options);
+  } catch (reason) {
+    failure = reason;
+  }
+  for (let position = dropped - 1; position >= 0; position--) {
+    const entry = moved[position];
+    const message = failure === undefined && position === index ? action.message.trim() : entry.summary;
+    try {
+      await git(path, ['stash', 'store', '--quiet', '--message', message, entry.id], options);
+    } catch (reason) {
+      const lost = moved.slice(0, position + 1).map(({ id }) => `git stash store ${id}`).join('\n');
+      throw new Error(`${reason instanceof Error ? reason.message : String(reason)}\nRestore the remaining stashes with:\n${lost}`);
+    }
+  }
+  if (failure !== undefined) throw failure;
 }

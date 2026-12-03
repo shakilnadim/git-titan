@@ -29,7 +29,7 @@ type StashControls = {
   remove: (entry: StashEntry) => void;
   menu: (event: MouseEvent, entry: StashEntry) => void;
 };
-type SyncStatus = { branch: string; running?: RemoteAction; error?: string };
+type SyncStatus = { branch: string; running?: RemoteAction; error?: string; forcePushLease?: string };
 type RepositoryForm = { mode: 'create'; name: string; start?: BranchStart } | { mode: 'rename'; oldName: string; name: string };
 type BranchMerge = { source: string; destination: string; currentBranch: string };
 type BranchDeletion = { kind: 'branch'; name: string; id: string; force: boolean } | { kind: 'remote'; target: RemoteBranchTarget };
@@ -86,6 +86,10 @@ function Popup({ heading, children, actions, onDismiss, alert = false }: {
 function ErrorPopup({ error, onDismiss }: { error: string; onDismiss: () => void }) {
   return <Popup heading="Git error" alert onDismiss={onDismiss}
     actions={<button className="open-button" type="button" onClick={onDismiss}>Close</button>}>{error}</Popup>;
+}
+
+function upstreamName(repo: Repository) {
+  return repo.upstream && `${repo.upstream.remote}/${repo.upstream.ref.slice('refs/heads/'.length)}`;
 }
 
 function message(error: unknown) {
@@ -919,7 +923,7 @@ function Patch({ load, wholeFile, live = false, onDiscardHunk, onStageHunk, stag
       {discardableHunk && <span className="hunk hunk-controls">
         <span className="patch-text" title={discardableHunk.header}>{discardableHunk.header}</span>
         <span className="hunk-buttons">
-          {onStageHunk && <button type="button" className="refresh-changes hunk-button"
+          {onStageHunk && <button type="button" className={`refresh-changes hunk-button${stageLabel === 'Stage' ? ' stage-hunk' : ''}`}
             onClick={() => onStageHunk(discardableHunk.text, selected)}>{`${stageLabel} ${selected ? 'Selected Lines' : 'Hunk'}`}</button>}
           {onDiscardHunk && <button type="button" className="refresh-changes danger-button hunk-button discard-hunk"
             onClick={() => onDiscardHunk(discardableHunk.text, selected)}>{selected ? 'Discard Selected Lines' : 'Discard Hunk'}</button>}
@@ -1389,6 +1393,31 @@ function CommitOperationDialog({ commit, branch, head, operation, onConfirm, onD
   </Popup>;
 }
 
+function EditMessageDialog({ heading, label, initial, multiline, note, onSave, onDismiss }: {
+  heading: string; label: string; initial: string; multiline?: boolean; note?: ReactNode; onSave: (text: string) => void; onDismiss: () => void;
+}) {
+  const [text, setText] = useState(initial);
+  const form = useId();
+  const unchanged = !text.trim() || text.trim() === initial.trim();
+  return <Popup heading={heading} onDismiss={onDismiss} actions={<>
+    <button className="open-button secondary" type="button" onClick={onDismiss}>Cancel</button>
+    <button className="open-button" type="submit" form={form} disabled={unchanged}>Save</button>
+  </>}>
+    <form id={form} className="message-edit" onSubmit={(event) => {
+      event.preventDefault();
+      if (!unchanged) onSave(text);
+    }}>
+      <label>{label}
+        {multiline
+          ? <textarea value={text} rows={8} autoFocus onChange={(event) => setText(event.target.value)}
+            onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) event.currentTarget.form?.requestSubmit(); }} />
+          : <input type="text" value={text} autoFocus onFocus={(event) => event.currentTarget.select()} onChange={(event) => setText(event.target.value)} />}
+      </label>
+      {note && <p className="panel-note">{note}</p>}
+    </form>
+  </Popup>;
+}
+
 function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, onCloseSearch, onPull, onPush, onRepositoryUpdate, onSuccess }: {
   repo: Repository;
   syncing?: RemoteAction;
@@ -1421,6 +1450,8 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
   const [pendingAbort, setPendingAbort] = useState<PendingAbort>();
   const [commitToApply, setCommitToApply] = useState<{ commit: Commit; operation: CommitOperation; branch: string; head: string }>();
   const [commitToAbort, setCommitToAbort] = useState<PendingCommitOperation>();
+  const [commitToEdit, setCommitToEdit] = useState<{ commit: Commit; message: string; branch: string; head: string }>();
+  const [stashToRename, setStashToRename] = useState<StashEntry>();
   const [applyingCommit, setApplyingCommit] = useState(false);
   const [pullSources, setPullSources] = useState<ReadonlyMap<string, PullRequestSource>>(() => new Map());
   const [loadingSources, setLoadingSources] = useState(false);
@@ -1550,6 +1581,26 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     const entry = stashes?.find((stash) => stash.id === id && stash.selector === selector);
     if (entry) setStashToRemove(entry);
   }), [repo.path, stashBusy, stashes, syncing]);
+
+  useEffect(() => window.titan.onRenameStash((path, selector, id) => {
+    if (path !== repo.path || stashBusy || syncing) return;
+    const entry = stashes?.find((stash) => stash.id === id && stash.selector === selector);
+    if (entry) setStashToRename(entry);
+  }), [repo.path, stashBusy, stashes, syncing]);
+
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = window.titan.onEditCommitMessage((path, id) => {
+      if (path !== repo.path || applyingCommit || syncing) return;
+      const target = repo.commits.find((entry) => entry.id === id) ?? (searchCommit?.id === id ? searchCommit : undefined);
+      if (!target) return;
+      const { branch, head } = repo;
+      window.titan.details(repo.path, id).then(({ message }) => {
+        if (active) setCommitToEdit({ commit: target, message, branch, head });
+      }, (reason) => { if (active) setSidebarError(message(reason)); });
+    });
+    return () => { active = false; unsubscribe(); };
+  }, [repo, searchCommit, applyingCommit, syncing]);
 
   useEffect(() => window.titan.onCommitOperation((path, id, operation) => {
     if (path !== repo.path || applyingCommit || syncing) return;
@@ -1787,6 +1838,26 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     }
   }
 
+  async function saveCommitMessage(target: NonNullable<typeof commitToEdit>, text: string) {
+    setCommitToEdit(undefined);
+    setApplyingCommit(true);
+    try {
+      const result = await window.titan.editCommitMessage(repo.path, target.commit.id, text, target.branch, target.head);
+      if ('repo' in result) {
+        onRepositoryUpdate(result.repo);
+        if (result.id) selectCommit(result.id);
+        else if (typeof selected === 'string' && selected && !result.repo.commits.some(({ id }) => id === selected)) selectCommit(result.repo.head);
+      }
+      if ('refreshError' in result) setSidebarError(`${result.error ?? 'Commit message updated.'}\nCould not refresh the commit history.\n${result.refreshError}`);
+      else if (result.error) setSidebarError(result.error);
+      else showSuccess('Commit message updated.');
+    } catch (reason) {
+      setSidebarError(message(reason));
+    } finally {
+      setApplyingCommit(false);
+    }
+  }
+
   async function conflictResolved(previous: FileSelection) {
     const updated = await refreshChanges(true);
     if (!updated) return;
@@ -1809,7 +1880,7 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
       setSidebarError(message(reason));
       return false;
     } finally {
-      if (action.kind !== 'drop') {
+      if (action.kind !== 'drop' && action.kind !== 'rename') {
         setFile((current) => current && 'group' in current ? undefined : current);
         void refreshChanges(true);
       }
@@ -1940,6 +2011,15 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     </>}>Conflict resolutions and edits made during this merge can be lost.</Popup>}
     {commitToApply && <CommitOperationDialog {...commitToApply}
       onDismiss={() => setCommitToApply(undefined)} onConfirm={(action) => void runCommitOperation(action)} />}
+    {commitToEdit && <EditMessageDialog heading="Edit commit message" label="Commit message" multiline initial={commitToEdit.message}
+      note={commitToEdit.commit.id === commitToEdit.head ? undefined
+        : 'The commits after this one are rewritten too. If they were pushed, the branch needs a force push.'}
+      onDismiss={() => setCommitToEdit(undefined)} onSave={(text) => void saveCommitMessage(commitToEdit, text)} />}
+    {stashToRename && <EditMessageDialog heading="Edit stash message" label="Stash message" initial={stashToRename.summary}
+      onDismiss={() => setStashToRename(undefined)} onSave={(text) => {
+        setStashToRename(undefined);
+        void runStash({ kind: 'rename', selector: stashToRename.selector, id: stashToRename.id, message: text });
+      }} />}
     {commitToAbort && <Popup heading={`Abort ${commitToAbort.operation}?`} onDismiss={() => setCommitToAbort(undefined)} actions={<>
       <button className="open-button secondary" type="button" autoFocus onClick={() => setCommitToAbort(undefined)}>Cancel</button>
       <button className="open-button danger-button" type="button"
@@ -1969,6 +2049,7 @@ function App() {
   const [opening, setOpening] = useState<'local' | 'wsl'>();
   const [error, setError] = useState('');
   const [syncStatus, setSyncStatus] = useState<Record<string, SyncStatus>>({});
+  const [forcePush, setForcePush] = useState<{ path: string; branch: string; lease: string }>();
   const [successNotices, setSuccessNotices] = useState<SuccessNotice[]>([]);
   const nextNoticeId = useRef(0);
   const [publish, setPublish] = useState<{ path: string; branch: string; remote: string }>();
@@ -2055,14 +2136,15 @@ function App() {
     setSuccessNotices((current) => current.filter((notice) => notice.id !== id));
   }, []);
 
-  async function syncRepository(repo: Repository, action: RemoteAction, remote?: string) {
-    const label = action === 'pull' ? 'Pull' : 'Push';
+  async function syncRepository(repo: Repository, action: RemoteAction, remote?: string, lease?: string) {
+    const label = action === 'pull' ? 'Pull' : lease ? 'Force push' : 'Push';
     setPublish(undefined);
+    setForcePush(undefined);
     showSyncStatus(repo, { running: action });
     try {
-      const result = await window.titan.syncBranch(repo.path, action, repo.branch, remote);
+      const result = await window.titan.syncBranch(repo.path, action, repo.branch, remote, lease);
       if ('repo' in result) updateRepository(result.repo);
-      if (result.error) showSyncStatus(repo, { error: result.error });
+      if (result.error) showSyncStatus(repo, { error: result.error, forcePushLease: result.forcePushLease });
       else if ('refreshError' in result) showSyncStatus(repo, { error: `${label} completed. Reopen the repository to refresh its history.\n${result.refreshError}` });
       else {
         showSyncStatus(repo, {});
@@ -2105,7 +2187,13 @@ function App() {
     </header>
     {(error || syncNotice?.error || publishOptions) && <div className="notice-area">
       {error && <div className="notice error" role="alert">{error}</div>}
-      {syncNotice?.error && <div className="notice error" role="alert">{syncNotice.error}</div>}
+      {syncNotice?.error && <div className="notice error" role="alert">{syncNotice.error}
+        {repo && syncNotice.forcePushLease && !syncNotice.running && <div className="notice-actions">
+          <span>Your branch and {upstreamName(repo) ?? 'its upstream'} have diverged.</span>
+          <button type="button" className="refresh-changes danger-button"
+            onClick={() => setForcePush({ path: repo.path, branch: repo.branch, lease: syncNotice.forcePushLease! })}>Force push with lease…</button>
+        </div>}
+      </div>}
       {repo && publishOptions && <form className="notice publish-form" aria-label="Push to a remote"
         onSubmit={(event) => { event.preventDefault(); void syncRepository(repo, 'push', publishOptions.remote); }}>
         <span className="truncate" title={repo.branch}>Publish <strong>{repo.branch}</strong></span>
@@ -2150,6 +2238,15 @@ function App() {
         <PaneDivider pane="command-history" />
       </>}
     </footer>
+    {repo && forcePush?.path === repo.path && forcePush.branch === repo.branch && <Popup heading="Force push?" onDismiss={() => setForcePush(undefined)} actions={<>
+      <button className="open-button secondary" type="button" autoFocus onClick={() => setForcePush(undefined)}>Cancel</button>
+      <button className="open-button danger-button" type="button"
+        onClick={() => void syncRepository(repo, 'push', undefined, forcePush.lease)}>Force push</button>
+    </>}>
+      Replace <strong>{upstreamName(repo)}</strong> with your local <strong>{repo.branch}</strong>?{'\n\n'}
+      Commits on the remote branch that are not in your branch, starting from <code>{forcePush.lease.slice(0, 7)}</code>, will be removed from it.
+      The push is refused if anyone pushed to the remote branch since your last fetch.
+    </Popup>}
     <div className="toast-area">
       {successNotices.map((notice) => <SuccessToast key={notice.id} notice={notice} hidden={notice.path !== repo?.path} onDismiss={dismissSuccess} />)}
     </div>

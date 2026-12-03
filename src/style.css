@@ -68,12 +68,20 @@ code, pre { font-family: var(--mono); }
 .notice-area { grid-row: 3; }
 .notice { padding: 10px 20px; background: #302126; }
 .notice.error { max-height: 125px; overflow: auto; white-space: pre-wrap; }
+.notice-actions { display: flex; align-items: center; gap: 10px; margin-top: 8px; white-space: normal; }
 .error-popup { width: min(500px, calc(100vw - 32px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: inherit; }
 .error-popup::backdrop { background: rgb(0 0 0 / 60%); }
 .error-popup h2 { margin: 0; padding: 15px 18px; border-bottom: 1px solid var(--line); font-size: 16px; }
 .popup-body { margin: 0; padding: 15px 18px; max-height: 55vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .commit-mainline { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
 .commit-mainline select { align-self: flex-start; padding: 5px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: inherit; }
+.error-popup:has(.message-edit) { width: min(600px, calc(100vw - 32px)); }
+.message-edit { display: flex; flex-direction: column; gap: 10px; white-space: normal; }
+.message-edit label { display: flex; flex-direction: column; gap: 6px; }
+.message-edit :is(input, textarea) { width: 100%; padding: 7px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--surface); color: inherit; font: inherit; font-weight: 400; }
+.message-edit textarea { resize: vertical; font-family: var(--mono); }
+.message-edit :is(input, textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.message-edit .panel-note { margin: 0; }
 .error-popup footer { display: flex; justify-content: flex-end; gap: 8px; padding: 0 18px 15px; }
 .repository-search-trigger { display: flex; align-items: center; gap: 12px; padding: 6px 8px 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); white-space: nowrap; }
 .repository-search-trigger:hover { border-color: var(--muted); }
@@ -387,6 +395,8 @@ button.reference[data-merge-target] { background: var(--selection); box-shadow: 
 .conflict-indicator.unresolved, .conflict-heading, .conflict-heading > span { color: #ffd38b; background: #362b20; }
 .action-button.abort-merge, .action-button.abort-operation, :is(.open-button, .refresh-changes, .staging-button).danger-button { color: #ffc3c5; background: #3d282d; border-color: #684149; white-space: nowrap; }
 :is(.staging-button, .refresh-changes).danger-button:hover:not(:disabled) { filter: brightness(1.12); }
+.refresh-changes.stage-hunk { color: #b3e5b7; background: #1c342a; border-color: #2f5a41; white-space: nowrap; }
+.refresh-changes.stage-hunk:hover:not(:disabled) { filter: brightness(1.12); }
 .conflict-file .file-status, .conflict-file .staging-button, .diff-heading .conflict-label { color: #ffd38b; }
 .conflict-resolver { min-height: 0; overflow: auto; display: flex; flex: 1; flex-direction: column; gap: 10px; padding: 12px; }
 .conflict-status { align-self: flex-start; display: flex; align-items: center; gap: 7px; padding: 5px 9px; border: 1px solid; border-radius: 5px; font-weight: 600; }

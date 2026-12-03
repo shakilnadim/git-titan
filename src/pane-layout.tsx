@@ -175,6 +175,18 @@ export function HistoryColumns({ repository, graphWidth, children }: {
   }, [children]);
 
   return <div className="history-columns" ref={container}
+    onWheel={(event) => {
+      // Rows clip their cells, so horizontal wheel and trackpad gestures go to the column's own scrollbar.
+      const deltaX = event.deltaX || (event.shiftKey ? event.deltaY : 0);
+      if (!deltaX || Math.abs(deltaX) < Math.abs(event.deltaY) && !event.shiftKey) return;
+      if (event.target instanceof Node && scrollbars.current!.contains(event.target)) return;
+      const index = Array.from(header.current!.children).findIndex((heading) => {
+        const { left, right } = heading.getBoundingClientRect();
+        return event.clientX >= left && event.clientX < right;
+      });
+      const bar = scrollbars.current!.children[index];
+      if (bar) bar.scrollLeft += event.deltaMode === WheelEvent.DOM_DELTA_LINE ? deltaX * 16 : deltaX;
+    }}
     onPointerOver={(event) => {
       if (event.target instanceof Element) updateHistoryTooltip(event.target.closest('[data-history-value]'));
     }}

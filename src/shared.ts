@@ -59,7 +59,8 @@ export type StashEntry = { selector: string; id: string; summary: string; base: 
 export type StashGroup = ChangeGroup | 'untracked';
 export type StashDetails = Record<StashGroup, ChangedFile[]>;
 export type StashAction = { kind: 'save'; message: string; includeUntracked: boolean }
-  | { kind: 'apply' | 'pop' | 'drop'; selector: string; id: string };
+  | { kind: 'apply' | 'pop' | 'drop'; selector: string; id: string }
+  | { kind: 'rename'; selector: string; id: string; message: string };
 export type StashUpdate = { stashes: StashEntry[]; error?: string; feedback?: string };
 
 export type CommitDetails = {
@@ -95,6 +96,8 @@ export type Titan = {
   commitMenu: (repository: string, id: string) => Promise<void>;
   onCommitOperation: (listener: (repository: string, id: string, operation: CommitOperation) => void) => () => void;
   commitOperation: (repository: string, action: CommitOperationAction) => Promise<RepositoryUpdate & { error?: string }>;
+  onEditCommitMessage: (listener: (repository: string, id: string) => void) => () => void;
+  editCommitMessage: (repository: string, id: string, message: string, branch: string, head: string) => Promise<RepositoryUpdate & { id?: string; error?: string }>;
   findCommitsBySha: (repository: string, query: string) => Promise<Commit[]>;
   findCommitsByMessage: (repository: string, query: string) => Promise<Commit[]>;
   trackedFiles: (repository: string) => Promise<string[]>;
@@ -133,10 +136,11 @@ export type Titan = {
   mergeBranches: (repository: string, source: string, destination: string, expectedBranch: string, squash?: boolean) => Promise<RepositoryUpdate & { error?: string }>;
   abortMerge: (repository: string, expected: string, squash?: boolean) => Promise<RepositoryUpdate>;
   pullRequestSources: (repository: string, manual?: boolean) => Promise<PullRequestSource[]>;
-  syncBranch: (repository: string, action: RemoteAction, branch: string, remote?: string) => Promise<RepositoryUpdate & { error?: string }>;
+  syncBranch: (repository: string, action: RemoteAction, branch: string, remote?: string, lease?: string) => Promise<RepositoryUpdate & { error?: string; forcePushLease?: string }>;
   refresh: (repository: string) => Promise<{ repo?: Repository; stashes: StashEntry[] } | undefined>;
   stashMenu: (repository: string, selector: string, id: string) => Promise<void>;
   onRemoveStash: (listener: (repository: string, selector: string, id: string) => void) => () => void;
+  onRenameStash: (listener: (repository: string, selector: string, id: string) => void) => () => void;
   stash: (repository: string, action: StashAction) => Promise<StashUpdate>;
   stashDetails: (repository: string, id: string) => Promise<StashDetails>;
   stashDiff: (repository: string, id: string, group: StashGroup, index: number, wholeFile?: boolean) => Promise<FileDiff>;

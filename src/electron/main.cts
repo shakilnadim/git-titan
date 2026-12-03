@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, deleteLocalBranch, deleteRemoteBranch, discardFile, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardFile, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, deleteLocalBranch, deleteRemoteBranch, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardFile, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { BranchStart, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
@@ -238,13 +238,17 @@ app.whenReady().then(() => {
     clipboard.writeText(requireCommit(event, path, id).id);
   });
 
-  ipcMain.handle('repo:commit-menu', (event, path: string, id: string) => {
+  ipcMain.handle('repo:commit-menu', async (event, path: string, id: string) => {
     const owner = requireWindow(event);
     const commit = requireCommit(event, path, id);
     const actions: [CommitOperation, string][] = [['revert', 'Revert commit…'], ['cherry-pick', 'Cherry-pick commit…']];
+    const editable = await withCommandHistory(false, () => isOnCheckout(path, commit.id)).catch(() => false);
     Menu.buildFromTemplate([
       { id: 'create-branch-from-commit', label: 'Create branch here…', click: () => {
         if (!owner.isDestroyed()) owner.webContents.send('repo:create-branch-requested', path, { kind: 'commit', name: commit.id });
+      } },
+      { id: 'edit-commit-message', label: 'Edit commit message…', enabled: editable, click: () => {
+        if (!owner.isDestroyed()) owner.webContents.send('repo:edit-commit-message-requested', path, commit.id);
       } },
       { type: 'separator' },
       ...actions.map(([operation, label]): MenuItemConstructorOptions => ({ id: operation, label, click: () => {
@@ -252,6 +256,19 @@ app.whenReady().then(() => {
       } })),
     ]).popup({ window: owner });
   });
+
+  ipcMain.handle('repo:edit-commit-message', (event, path: string, id: string, message: string, branch: string, head: string) => mutate(event, path, async () => {
+    const commit = requireCommit(event, path, id);
+    if (typeof branch !== 'string' || typeof head !== 'string') throw new Error('Invalid checkout.');
+    let error: string | undefined;
+    let rewritten: string | undefined;
+    try {
+      rewritten = await editCommitMessage(path, commit, message, branch, head);
+    } catch (reason) {
+      error = reason instanceof Error ? reason.message : String(reason);
+    }
+    return { ...await reloadRepository(path), id: rewritten, error };
+  }));
 
   ipcMain.handle('repo:commit-operation', (event, path: string, action: CommitOperationAction) => mutate(event, path, async () => {
     let run: () => Promise<void>;
@@ -458,15 +475,17 @@ app.whenReady().then(() => {
     return reloadRepository(path);
   }));
 
-  ipcMain.handle('repo:sync-branch', (event, path: string, action: RemoteAction, branch: string, remote?: string) => mutate(event, path, async () => {
+  ipcMain.handle('repo:sync-branch', (event, path: string, action: RemoteAction, branch: string, remote?: string, lease?: string) => mutate(event, path, async () => {
     if (action !== 'pull' && action !== 'push') throw new Error('Invalid remote action.');
     let error: string | undefined;
+    let forcePushLease: string | undefined;
     try {
-      await syncBranch(path, action, branch, remote);
+      await syncBranch(path, action, branch, remote, lease);
     } catch (reason) {
       error = reason instanceof Error ? reason.message : String(reason);
+      if (action === 'push' && !lease && !remote) forcePushLease = await divergedUpstream(path, branch).catch(() => undefined);
     }
-    return { ...await reloadRepository(path), error };
+    return { ...await reloadRepository(path), error, forcePushLease };
   }));
 
   ipcMain.handle('repo:pull-request-sources', (event, path: string, manual?: boolean) => {
@@ -509,9 +528,14 @@ app.whenReady().then(() => {
   ipcMain.handle('repo:stash-menu', (event, path: string, selector: string, id: string) => {
     const owner = requireWindow(event);
     requireRepository(event, path);
-    Menu.buildFromTemplate([{ id: 'remove-stash', label: 'Remove stash', click: () => {
-      if (!owner.isDestroyed()) owner.webContents.send('repo:remove-stash-requested', path, selector, id);
-    } }]).popup({ window: owner });
+    Menu.buildFromTemplate([
+      { id: 'rename-stash', label: 'Edit stash message…', click: () => {
+        if (!owner.isDestroyed()) owner.webContents.send('repo:rename-stash-requested', path, selector, id);
+      } },
+      { id: 'remove-stash', label: 'Remove stash', click: () => {
+        if (!owner.isDestroyed()) owner.webContents.send('repo:remove-stash-requested', path, selector, id);
+      } },
+    ]).popup({ window: owner });
   });
 
   ipcMain.handle('repo:stash-details', (event, path: string, id: string) => {
@@ -526,7 +550,7 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle('repo:stash', (event, path: string, action: StashAction) => mutate(event, path, () => {
-    if (!action || (action.kind !== 'save' && action.kind !== 'apply' && action.kind !== 'pop' && action.kind !== 'drop')) {
+    if (!action || !['save', 'apply', 'pop', 'drop', 'rename'].includes(action.kind)) {
       throw new Error('Invalid stash action.');
     }
     return updateStashes(path, action);
