@@ -1,4 +1,4 @@
-import { Activity, Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type DragEvent as ReactDragEvent, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
+import { Activity, Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type DragEvent as ReactDragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type SetStateAction } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CommandHistory } from './command-history';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
@@ -128,8 +128,19 @@ function historyEntries(commits: Commit[], stashes: StashEntry[]): HistoryEntry[
   return entries;
 }
 
-function GraphCell({ row, width, stash = false }: { row: GraphRow; width: number; stash?: boolean }) {
+// color is the hovered line's lane color, so every row can highlight the same line; source links have none.
+type GraphHover = { text: string; x: number; y: number; color?: number } | null;
+
+function GraphCell({ row, width, stash = false, highlight, describe, onHover }: {
+  row: GraphRow;
+  highlight?: number;
+  width: number;
+  stash?: boolean;
+  describe: (chains: number[]) => string;
+  onHover: (hover: GraphHover) => void;
+}) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  const shapes = useRef<{ path: Path2D; label: string; color?: number; node?: boolean }[]>([]);
   useEffect(() => {
     const surface = canvas.current!;
     const scale = window.devicePixelRatio || 1;
@@ -140,47 +151,98 @@ function GraphCell({ row, width, stash = false }: { row: GraphRow; width: number
     ctx.lineWidth = 1.6;
     const x = (lane: number) => 15 + lane * laneWidth;
     const middle = rowHeight / 2;
+    const drawn: typeof shapes.current = [];
 
-    function strokeEdge({ from, to, startsAtCommit, endsAtCommit }: EdgePath) {
-      ctx.beginPath();
-      ctx.moveTo(x(from), startsAtCommit ? middle : 0);
-      if (from === to) ctx.lineTo(x(to), endsAtCommit ? middle : rowHeight);
-      else ctx.bezierCurveTo(x(from), middle + 13, x(to), middle + 4, x(to), rowHeight);
-      ctx.stroke();
+    function edgePath({ from, to, startsAtCommit, endsAtCommit }: EdgePath) {
+      const path = new Path2D();
+      path.moveTo(x(from), startsAtCommit ? middle : 0);
+      if (from === to) path.lineTo(x(to), endsAtCommit ? middle : rowHeight);
+      else path.bezierCurveTo(x(from), middle + 13, x(to), middle + 4, x(to), rowHeight);
+      return path;
+    }
+
+    // The hovered line is drawn a touch heavier with a faint glow in its own color.
+    function strokeLine(path: Path2D, color: number) {
+      const hex = colors[color % colors.length];
+      ctx.save();
+      ctx.strokeStyle = hex;
+      if (color === highlight) {
+        ctx.lineWidth = 2.2;
+        ctx.shadowColor = `${hex}80`;
+        ctx.shadowBlur = 4;
+      }
+      ctx.stroke(path);
+      ctx.restore();
     }
 
     for (const edge of row.edges) {
-      ctx.strokeStyle = colors[edge.color % colors.length];
-      strokeEdge(edge);
+      const path = edgePath(edge);
+      strokeLine(path, edge.color);
+      drawn.push({ path, label: describe(edge.chains), color: edge.color });
     }
 
     ctx.strokeStyle = colors[row.color % colors.length];
     if (row.incoming) {
-      ctx.beginPath();
-      ctx.moveTo(x(row.lane), 0);
-      ctx.lineTo(x(row.lane), middle);
-      ctx.stroke();
+      const path = edgePath({ from: row.lane, to: row.lane, endsAtCommit: true });
+      strokeLine(path, row.color);
+      drawn.push({ path, label: describe(row.chains), color: row.color });
     }
 
     ctx.save();
     ctx.strokeStyle = '#78828c';
     ctx.lineWidth = 2;
     ctx.setLineDash([3, 4]);
-    for (const link of row.sourceLinks) strokeEdge(link);
+    for (const link of row.sourceLinks) {
+      const path = edgePath(link);
+      ctx.stroke(path);
+      drawn.push({ path, label: 'Pull request source link' });
+    }
     ctx.restore();
-    ctx.beginPath();
+    const node = new Path2D();
     if (stash) {
       ctx.setLineDash([2, 2]);
-      ctx.rect(x(row.lane) - 4.5, middle - 4.5, 9, 9);
+      node.rect(x(row.lane) - 4.5, middle - 4.5, 9, 9);
     } else {
-      ctx.arc(x(row.lane), middle, 4, 0, Math.PI * 2);
+      node.arc(x(row.lane), middle, 4, 0, Math.PI * 2);
     }
     ctx.fillStyle = '#14191e';
-    ctx.fill();
-    ctx.stroke();
-  }, [row, width, stash]);
+    ctx.fill(node);
+    if (row.color === highlight) ctx.lineWidth = 2.2;
+    ctx.stroke(node);
+    const nodeTarget = new Path2D();
+    nodeTarget.arc(x(row.lane), middle, 7, 0, Math.PI * 2);
+    drawn.push({ path: nodeTarget, label: describe(row.chains), color: row.color, node: true });
+    shapes.current = drawn;
+  }, [row, width, stash, highlight, describe]);
 
-  return <canvas aria-hidden="true" ref={canvas} style={{ width, height: rowHeight }} />;
+  function hover(event: ReactPointerEvent<HTMLCanvasElement>) {
+    const ctx = canvas.current!.getContext('2d')!;
+    const { left, top } = canvas.current!.getBoundingClientRect();
+    const px = event.clientX - left;
+    const py = event.clientY - top;
+    ctx.save();
+    // Hit-test in CSS pixels with a forgiving stroke width.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.lineWidth = 7;
+    const hit = [...shapes.current].reverse().find(({ path, node }) => node ? ctx.isPointInPath(path, px, py) : ctx.isPointInStroke(path, px, py));
+    ctx.restore();
+    onHover(hit ? { text: hit.label, x: event.clientX, y: event.clientY, color: hit.color } : null);
+  }
+
+  return <canvas aria-hidden="true" ref={canvas} style={{ width, height: rowHeight }}
+    onPointerMove={hover} onPointerLeave={() => onHover(null)} />;
+}
+
+// Only rows that draw the hovered line get its color, so the rest skip redrawing.
+function graphHighlight(row: GraphRow, hover: GraphHover) {
+  const color = hover?.color;
+  if (color === undefined) return undefined;
+  return row.color === color || row.edges.some((edge) => edge.color === color) ? color : undefined;
+}
+
+function mergedBranchName(subject: string) {
+  return /^Merge (?:branch|remote-tracking branch) '([^']+)'/.exec(subject)?.[1]
+    ?? /^Merge pull request #\d+ from (\S+)/.exec(subject)?.[1];
 }
 
 type ReferenceSection = 'stash' | 'branch' | 'remote' | 'tag';
@@ -717,6 +779,31 @@ function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineSt
     }
     return byCommit;
   }, [repo.refs, repo.remotes]);
+  const [graphHover, setGraphHover] = useState<GraphHover>(null);
+  const describeLane = useCallback((laneChains: number[]) => {
+    const describeChain = (color: number) => {
+      const chain = graph.chains[color];
+      if (!chain) return undefined;
+      const stash = stashes?.find((entry) => entry.id === chain.tip);
+      if (stash) return { name: stash.selector, kind: 'stash' };
+      const names = [...(badges.get(chain.tip)?.values() ?? [])].filter((badge) => badge.kind === 'branch').map((badge) => badge.name);
+      if (names.length > 0) return { names, kind: 'branch' };
+      const merge = chain.mergedBy ? repo.commits.find((commit) => commit.id === chain.mergedBy) : undefined;
+      const merged = chain.mergedBy && (pullSources.get(chain.mergedBy)?.branch ?? (merge && mergedBranchName(merge.subject)));
+      return { name: merged || `tip ${chain.tip.slice(0, 7)}`, kind: chain.mergedBy ? 'merged' : 'unnamed' };
+    };
+    const [own, ...others] = laneChains.map(describeChain).filter((entry) => entry !== undefined);
+    if (!own) return 'Branch';
+    // Shared history also lists the named branches that grew out of it; merged and unnamed ones would only add noise.
+    const branches = [...new Set([own, ...others].flatMap((entry) => entry.kind === 'branch' ? entry.names! : []))]
+      .sort((a, b) => Number(b === repo.branch) - Number(a === repo.branch));
+    const shown = branches.slice(0, 4).join(', ') + (branches.length > 4 ? ` +${branches.length - 4} more` : '');
+    if (own.kind === 'stash') return `Stash ${own.name}`;
+    if (own.kind !== 'branch' && branches.length > 0) return `${own.kind === 'merged' ? 'Merged branch' : 'Branch'} ${own.name}, in ${shown}`;
+    if (own.kind === 'merged') return `Merged branch ${own.name}`;
+    if (own.kind === 'unnamed') return `Unnamed branch (${own.name})`;
+    return `${branches.length === 1 ? 'Branch' : 'Branches'} ${shown}`;
+  }, [graph, stashes, badges, repo.commits, repo.branch, pullSources]);
 
   return <section className={solo ? 'history soloing' : 'history'} aria-label={solo ? `Commit history of ${solo.target.name}` : 'Commit history'} inert={covered}>
     <div className="pane-heading">
@@ -754,7 +841,7 @@ function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineSt
             return <button type="button" key={`${entry.selector}:${entry.id}`} data-stash-selector={entry.selector}
               className="graph-work-row stash-row columns" aria-pressed={sameStash(selectedStash, entry)}
               onClick={() => onSelectStash(entry)} onContextMenu={(event) => onStashMenu(event, entry)}>
-              <span className="history-cell"><GraphCell row={graph.rows[index]} width={graph.width} stash /></span>
+              <span className="history-cell"><GraphCell row={graph.rows[index]} width={graph.width} stash highlight={graphHighlight(graph.rows[index], graphHover)} describe={describeLane} onHover={setGraphHover} /></span>
               <span className="history-cell"><span className="commit-summary"><code className="stash-selector" data-history-value="">{entry.selector}</code><span className="truncate" data-history-value="">{entry.summary}</span></span></span>
               <span />
               <time className="history-cell row-meta" dateTime={entry.date}><span data-history-value="">{shortDate.format(new Date(entry.date))}</span></time>
@@ -768,7 +855,7 @@ function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineSt
           const sourceId = graph.connectedSources.get(commit.id);
           return <button type="button" key={commit.id} data-commit-id={commit.id} className="commit-row columns"
             aria-pressed={selected === commit.id} onClick={() => onSelect(commit.id)} onContextMenu={(event) => onCommitMenu(event, commit.id)}>
-            <span className="history-cell"><GraphCell row={graph.rows[index]} width={graph.width} /></span>
+            <span className="history-cell"><GraphCell row={graph.rows[index]} width={graph.width} highlight={graphHighlight(graph.rows[index], graphHover)} describe={describeLane} onHover={setGraphHover} /></span>
             <span className="history-cell"><span className="commit-summary">
               {labels.slice(0, 2).map((badge) => {
                 if (badge.kind === 'tag') return <span key={`tag:${badge.name}`} className="ref-label tag" title={badge.name}>{badge.name}</span>;
@@ -794,6 +881,7 @@ function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineSt
         {repo.hasOlderCommits && <p className="panel-note">Showing the latest {repo.commits.length} commits.</p>}
       </HistoryColumns>
     </div>
+    {graphHover && <div className="graph-tooltip" role="tooltip" style={{ left: graphHover.x + 12, top: graphHover.y + 14 }}>{graphHover.text}</div>}
   </section>;
 }
 

@@ -1,17 +1,22 @@
 import type { Commit } from './shared';
 
-type Lane = { id: string; color: number };
+type Lane = { id: string; color: number; chains: number[] };
 export type EdgePath = { from: number; to: number; startsAtCommit?: boolean; endsAtCommit?: boolean };
-type Edge = EdgePath & { color: number };
-export type GraphRow = { lane: number; color: number; incoming: boolean; edges: Edge[]; sourceLinks: EdgePath[] };
+// chains lists every first-parent chain (by color) whose history the segment is part of.
+type Edge = EdgePath & { color: number; chains: number[] };
+export type GraphRow = { lane: number; color: number; chains: number[]; incoming: boolean; edges: Edge[]; sourceLinks: EdgePath[] };
 export const laneWidth = 17;
 export const rowHeight = 38;
+
+// Each color is one first-parent chain: tip is its newest commit, mergedBy the merge commit that brought it in, if any.
+export type GraphChain = { tip: string; mergedBy?: string };
 
 export type GraphNode = Pick<Commit, 'id' | 'parents' | 'squashSourceId'>;
 
 export function layoutGraph(commits: GraphNode[], pullSourceId: (id: string) => string | undefined) {
   const lanes: (Lane | null)[] = [];
   const rows: GraphRow[] = [];
+  const chains: GraphChain[] = [];
   let color = 0;
   let width = 1;
 
@@ -25,27 +30,34 @@ export function layoutGraph(commits: GraphNode[], pullSourceId: (id: string) => 
   for (const commit of commits) {
     const existing = lanes.findIndex((lane) => lane?.id === commit.id);
     const incoming = existing !== -1;
-    const lane = incoming ? existing : place({ id: commit.id, color: color++ });
+    if (!incoming) chains[color] = { tip: commit.id };
+    const lane = incoming ? existing : place({ id: commit.id, color, chains: [color++] });
     const nodeColor = lanes[lane]!.color;
-    const edges: Edge[] = lanes.flatMap((entry, index) => entry && index !== lane ? [{ from: index, to: index, color: entry.color }] : []);
+    const nodeChains = lanes[lane]!.chains;
+    const edges: Edge[] = lanes.flatMap((entry, index) => entry && index !== lane ? [{ from: index, to: index, color: entry.color, chains: entry.chains }] : []);
     lanes[lane] = null;
 
     for (const [index, parent] of commit.parents.entries()) {
       let target = lanes.findIndex((entry) => entry?.id === parent);
       if (target === -1) {
         if (index === 0) {
-          lanes[lane] = { id: parent, color: nodeColor };
+          lanes[lane] = { id: parent, color: nodeColor, chains: nodeChains };
           target = lane;
         } else {
-          target = place({ id: parent, color: color++ });
+          chains[color] = { tip: parent, mergedBy: commit.id };
+          target = place({ id: parent, color, chains: [color++] });
         }
+      } else if (index === 0) {
+        // This branch forks from history another lane already carries: that lane now carries it too.
+        const entry = lanes[target]!;
+        lanes[target] = { ...entry, chains: [...new Set([...entry.chains, ...nodeChains])] };
       }
-      edges.push({ from: lane, to: target, color: lanes[target]!.color, startsAtCommit: true });
+      edges.push({ from: lane, to: target, color: lanes[target]!.color, chains: index === 0 ? nodeChains : lanes[target]!.chains, startsAtCommit: true });
     }
 
     width = Math.max(width, lane + 1, lanes.length);
     while (lanes.length > 0 && lanes.at(-1) === null) lanes.pop();
-    rows.push({ lane, color: nodeColor, incoming, edges, sourceLinks: [] });
+    rows.push({ lane, color: nodeColor, chains: nodeChains, incoming, edges, sourceLinks: [] });
   }
 
   const indices = new Map(commits.map(({ id }, index) => [id, index]));
@@ -66,5 +78,5 @@ export function layoutGraph(commits: GraphNode[], pullSourceId: (id: string) => 
     }
   }
 
-  return { rows, width: Math.max(56, width * laneWidth + 16), connectedSources };
+  return { rows, chains, width: Math.max(56, width * laneWidth + 16), connectedSources };
 }

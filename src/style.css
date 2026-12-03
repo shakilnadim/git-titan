@@ -512,3 +512,4 @@ button.reference:hover:not(:disabled) .ref-icon { transform: scale(1.12); filter
 .image-diff figure { flex: 1 1 240px; min-width: 0; margin: 0; }
 .image-diff figcaption { margin-bottom: 8px; color: var(--muted); }
 .image-diff img { display: block; max-width: 100%; max-height: 65vh; object-fit: contain; }
+.graph-tooltip { position: fixed; z-index: 50; pointer-events: none; background: #1e252d; color: #dfe6ee; border: 1px solid #3a4550; border-radius: 4px; padding: 3px 7px; font-size: 11px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / 40%); }
