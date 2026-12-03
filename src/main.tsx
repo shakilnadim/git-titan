@@ -253,6 +253,20 @@ function FolderIcon({ open }: { open: boolean }) {
   </svg>;
 }
 
+function RefIcon({ kind }: { kind: Ref['kind'] }) {
+  if (kind === 'tag') return <svg className="ref-icon tag" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+    <path d="M2 2.75v4.1c0 .4.16.78.44 1.06l5.65 5.65a1.5 1.5 0 0 0 2.12 0l3.33-3.33a1.5 1.5 0 0 0 0-2.12L7.9 2.44A1.5 1.5 0 0 0 6.85 2H2.75a.75.75 0 0 0-.75.75Z"
+      fill="currentColor" fillOpacity=".18" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+    <circle cx="5.2" cy="5.2" r="1.1" fill="currentColor" />
+  </svg>;
+  return <svg className={`ref-icon ${kind}`} viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+    <path d="M4.5 4.6v6.8M11.5 6.6c0 2.6-2.2 3.4-4.4 3.9-1.3.3-2.3.9-2.6 1.6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+    <circle cx="4.5" cy="3.2" r="1.7" fill="currentColor" />
+    <circle cx="4.5" cy="12.8" r="1.7" fill="none" stroke="currentColor" strokeWidth="1.3" />
+    <circle cx="11.5" cy="4.9" r="1.7" fill="currentColor" />
+  </svg>;
+}
+
 function TrackingArrow({ down = false }: { down?: boolean }) {
   return <svg viewBox="0 0 8 10" aria-hidden="true">
     <path d={down ? 'M4 0v9.2M.8 6 4 9.2 7.2 6' : 'M4 10V.8M.8 4 4 .8 7.2 4'} fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
@@ -556,7 +570,7 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
           onDoubleClick={local && !current ? () => void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch')
             : ref.kind === 'remote' ? () => void checkoutRemoteBranch(ref.name) : undefined}
           onContextMenu={ref.kind === 'tag' ? undefined : (event) => void openBranchMenu(event, ref.name, local ? 'branch' : 'remote')}>
-          <span className={`ref-icon ${ref.kind}`} aria-hidden="true">{ref.kind === 'tag' ? '◇' : '⑂'}</span>
+          <RefIcon kind={ref.kind} />
           <span className="truncate">{depth ? ref.name.slice(ref.name.lastIndexOf('/') + 1) : ref.name}</span>
           {soloed && <span className="solo-pill" role="img" aria-label="Soloed in commit history" title="Soloed in commit history">Solo</span>}
           <TrackingStatus tracking={ref.tracking} />
@@ -648,7 +662,7 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
           {query && kind !== 'tag' && count === 0 && <p className="panel-note">No matching {label.toLowerCase()}.</p>}
           {currentWithoutCommits && <button ref={currentBranchButton} type="button" className="reference" aria-current="true" title="Current branch · No commits yet"
             onContextMenu={(event) => void openBranchMenu(event, currentWithoutCommits, 'branch')}>
-            <span className="ref-icon branch" aria-hidden="true">⑂</span>
+            <RefIcon kind="branch" />
             <span className="truncate">{currentWithoutCommits}</span>
             <span className="head-dot" role="img" aria-label="Current branch" />
           </button>}
@@ -708,7 +722,7 @@ function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineSt
     <div className="pane-heading">
       {solo ? <span className="solo-title" title={`Showing only the history of ${solo.target.kind === 'remote' ? 'remote branch' : 'branch'} ${solo.target.name}`}>
         <span className="solo-pill">Solo</span>
-        <span className={`ref-icon ${solo.target.kind}`} aria-hidden="true">⑂</span>
+        <RefIcon kind={solo.target.kind} />
         <span className="truncate">{solo.target.name}</span>
       </span> : <span>Commit history</span>}
       <span className="pane-heading-actions">

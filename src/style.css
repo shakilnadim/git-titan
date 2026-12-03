@@ -191,9 +191,31 @@ kbd .shortcut-symbol { font: 600 15px/1 system-ui, sans-serif; }
 button.reference:hover:not(:disabled), .reference[aria-pressed='true'], .file:hover { background: #222b33; }
 .reference[aria-current], .file[aria-pressed='true'] { background: var(--selection); }
 button.reference[data-merge-target] { background: var(--selection); box-shadow: inset 0 0 0 1px var(--accent); }
-.ref-icon { color: #9eb6fa; flex: none; }
+.ref-icon { color: #9eb6fa; flex: none; display: block; transition: transform .15s ease, filter .15s ease; }
 .ref-icon.branch { color: #a7dcb0; }
 .ref-icon.tag { color: #e3be88; }
+button.reference:hover:not(:disabled) .ref-icon { transform: scale(1.12); filter: drop-shadow(0 0 3px color-mix(in srgb, currentColor 55%, transparent)); }
+/* The checked-out branch: accent rail, soft wash and a glowing icon. */
+.sidebar .reference.reference[aria-current] {
+  position: relative;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 16%, transparent), var(--selection) 70%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+  font-weight: 600;
+}
+.sidebar .reference[aria-current]::before {
+  content: ''; position: absolute; left: 2px; top: 6px; bottom: 6px; width: 3px; border-radius: 3px;
+  background: var(--accent); box-shadow: 0 0 8px var(--accent);
+}
+.sidebar .reference[aria-current] .ref-icon.branch { color: var(--accent); filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 60%, transparent)); }
+.sidebar .reference[aria-current] .head-dot { animation: head-pulse 2.4s ease-in-out infinite; }
+@keyframes head-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 55%, transparent); }
+  50% { box-shadow: 0 0 0 4px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ref-icon { transition: none; }
+  .sidebar .reference[aria-current] .head-dot { animation: none; }
+}
 .ref-folder { min-height: 36px; color: var(--muted); }
 .folder-icon { flex: none; color: #5b8a85; }
 .tracking-status { margin-left: auto; flex: none; display: inline-flex; align-items: baseline; gap: 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
