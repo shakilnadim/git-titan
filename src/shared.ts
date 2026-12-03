@@ -103,7 +103,7 @@ export type Titan = {
   commitOperation: (repository: string, action: CommitOperationAction) => Promise<RepositoryUpdate & { error?: string }>;
   onEditCommitMessage: (listener: (repository: string, id: string) => void) => () => void;
   editCommitMessage: (repository: string, id: string, message: string, branch: string, head: string) => Promise<RepositoryUpdate & { id?: string; error?: string }>;
-  onResetToCommit: (listener: (repository: string, id: string) => void) => () => void;
+  onResetToCommit: (listener: (repository: string, id: string, mode: ResetMode) => void) => () => void;
   resetToCommit: (repository: string, id: string, mode: ResetMode, branch: string, head: string) => Promise<RepositoryUpdate & { error?: string }>;
   findCommitsBySha: (repository: string, query: string) => Promise<Commit[]>;
   findCommitsByMessage: (repository: string, query: string) => Promise<Commit[]>;

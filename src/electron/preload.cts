@@ -32,11 +32,11 @@ const titan: Titan = {
   },
   editCommitMessage: (path, id, message, branch, head) => ipcRenderer.invoke('repo:edit-commit-message', path, id, message, branch, head),
   onResetToCommit: (listener) => {
-    const handle = (_event: unknown, path: string, id: string) => listener(path, id);
+    const handle = (_event: unknown, path: string, id: string, mode: ResetMode) => listener(path, id, mode);
     ipcRenderer.on('repo:reset-to-commit-requested', handle);
     return () => { ipcRenderer.off('repo:reset-to-commit-requested', handle); };
   },
-  resetToCommit: (path, id, mode: ResetMode, branch, head) => ipcRenderer.invoke('repo:reset-to-commit', path, id, mode, branch, head),
+  resetToCommit: (path, id, mode, branch, head) => ipcRenderer.invoke('repo:reset-to-commit', path, id, mode, branch, head),
   findCommitsBySha: (path, query) => ipcRenderer.invoke('search:sha', path, query),
   findCommitsByMessage: (path, query) => ipcRenderer.invoke('search:message', path, query),
   trackedFiles: (path) => ipcRenderer.invoke('search:files', path),

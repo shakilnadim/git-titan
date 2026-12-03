@@ -238,6 +238,10 @@ app.whenReady().then(() => {
     clipboard.writeText(requireCommit(event, path, id).id);
   });
 
+  const resetModes: [ResetMode, string][] = [
+    ['soft', 'Soft · keep changes staged'], ['mixed', 'Mixed · keep changes unstaged'], ['hard', 'Hard · discard changes…'],
+  ];
+
   ipcMain.handle('repo:commit-menu', async (event, path: string, id: string) => {
     const owner = requireWindow(event);
     const commit = requireCommit(event, path, id);
@@ -251,9 +255,11 @@ app.whenReady().then(() => {
       { id: 'edit-commit-message', label: 'Edit commit message…', enabled: editable, click: () => {
         if (!owner.isDestroyed()) owner.webContents.send('repo:edit-commit-message-requested', path, commit.id);
       } },
-      { id: 'reset-to-commit', label: 'Reset to this commit…', enabled: commit.id !== repo.head, click: () => {
-        if (!owner.isDestroyed()) owner.webContents.send('repo:reset-to-commit-requested', path, commit.id);
-      } },
+      { id: 'reset-to-commit', label: 'Reset to this commit', enabled: commit.id !== repo.head, submenu: resetModes.map(([mode, label]) => ({
+        id: `reset-${mode}`, label, click: () => {
+          if (!owner.isDestroyed()) owner.webContents.send('repo:reset-to-commit-requested', path, commit.id, mode);
+        },
+      })) },
       { type: 'separator' },
       ...actions.map(([operation, label]): MenuItemConstructorOptions => ({ id: operation, label, click: () => {
         if (!owner.isDestroyed()) owner.webContents.send('repo:commit-operation-requested', path, commit.id, operation);
