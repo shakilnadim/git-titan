@@ -88,15 +88,22 @@ async function repositoryState(path: string) {
   const [head, branch, refsOutput] = await Promise.all([
     git(path, ['rev-parse', '--verify', '--quiet', 'HEAD'], { onExitOne: 'empty' }),
     currentBranch(path),
-    git(path, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)', 'refs/heads', 'refs/remotes', 'refs/tags']),
+    git(path, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)%00%(upstream)%00%(upstream:track,nobracket)', 'refs/heads', 'refs/remotes', 'refs/tags']),
   ]);
   const refs: Ref[] = [];
   for (const row of refsOutput.trimEnd().split(/\r?\n/)) {
     if (!row) continue;
-    const [name, id, peeled, symbolic] = row.split('\0');
+    const [name, id, peeled, symbolic, upstream, track] = row.split('\0');
     if (symbolic) continue;
     const [, scope, ...parts] = name.split('/');
-    refs.push({ name: parts.join('/'), id: peeled || id, kind: scope === 'heads' ? 'branch' : scope === 'remotes' ? 'remote' : 'tag' });
+    const ref: Ref = { name: parts.join('/'), id: peeled || id, kind: scope === 'heads' ? 'branch' : scope === 'remotes' ? 'remote' : 'tag' };
+    if (ref.kind === 'branch' && upstream) {
+      ref.tracking = track === 'gone' ? 'gone' : {
+        ahead: Number(/ahead (\d+)/.exec(track)?.[1] ?? 0),
+        behind: Number(/behind (\d+)/.exec(track)?.[1] ?? 0),
+      };
+    }
+    refs.push(ref);
   }
 
   return { head: head.trim(), branch, refs, ...await remoteSettings(path, branch) };

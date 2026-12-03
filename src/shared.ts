@@ -15,6 +15,8 @@ export type Ref = {
   name: string;
   id: string;
   kind: 'branch' | 'remote' | 'tag';
+  // Local branches with an upstream: commits ahead of and behind it, or gone when its tracking ref no longer exists.
+  tracking?: { ahead: number; behind: number } | 'gone';
 };
 
 export type Repository = {

@@ -253,6 +253,20 @@ function FolderIcon({ open }: { open: boolean }) {
   </svg>;
 }
 
+function TrackingStatus({ tracking }: { tracking: Ref['tracking'] }) {
+  if (!tracking) return null;
+  if (tracking === 'gone') {
+    return <span className="tracking-status gone" role="img" aria-label="Upstream branch is gone" title="Upstream branch is gone">⊘</span>;
+  }
+  const { ahead, behind } = tracking;
+  if (!ahead && !behind) return null;
+  const label = [ahead && `${ahead} ahead`, behind && `${behind} behind`].filter(Boolean).join(', ');
+  return <span className="tracking-status" role="img" aria-label={`${label} of upstream`} title={`${label} of upstream`}>
+    {behind > 0 && <span className="behind">↓{behind}</span>}
+    {ahead > 0 && <span className="ahead">↑{ahead}</span>}
+  </span>;
+}
+
 function readExpandedFolders(path: string) {
   try {
     const saved = JSON.parse(localStorage.getItem(`git-titan.expanded-folders.${path}`) ?? '[]');
@@ -536,6 +550,7 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
           onContextMenu={ref.kind === 'tag' ? undefined : (event) => void openBranchMenu(event, ref.name, local ? 'branch' : 'remote')}>
           <span className={`ref-icon ${ref.kind}`} aria-hidden="true">{ref.kind === 'tag' ? '◇' : '⑂'}</span>
           <span className="truncate">{depth ? ref.name.slice(ref.name.lastIndexOf('/') + 1) : ref.name}</span>
+          <TrackingStatus tracking={ref.tracking} />
           {current && <span className="head-dot" aria-hidden="true" />}
         </button>;
   }
