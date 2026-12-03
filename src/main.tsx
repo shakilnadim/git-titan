@@ -253,6 +253,12 @@ function FolderIcon({ open }: { open: boolean }) {
   </svg>;
 }
 
+function TrackingArrow({ down = false }: { down?: boolean }) {
+  return <svg viewBox="0 0 8 10" aria-hidden="true">
+    <path d={down ? 'M4 0v9.2M.8 6 4 9.2 7.2 6' : 'M4 10V.8M.8 4 4 .8 7.2 4'} fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>;
+}
+
 function TrackingStatus({ tracking }: { tracking: Ref['tracking'] }) {
   if (!tracking) return null;
   if (tracking === 'gone') {
@@ -262,8 +268,8 @@ function TrackingStatus({ tracking }: { tracking: Ref['tracking'] }) {
   if (!ahead && !behind) return null;
   const label = [ahead && `${ahead} ahead`, behind && `${behind} behind`].filter(Boolean).join(', ');
   return <span className="tracking-status" role="img" aria-label={`${label} of upstream`} title={`${label} of upstream`}>
-    {behind > 0 && <span className="behind">↓{behind}</span>}
-    {ahead > 0 && <span className="ahead">↑{ahead}</span>}
+    {behind > 0 && <span className="behind"><TrackingArrow down />{behind}</span>}
+    {ahead > 0 && <span className="ahead"><TrackingArrow />{ahead}</span>}
   </span>;
 }
 

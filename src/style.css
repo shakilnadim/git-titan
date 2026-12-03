@@ -194,7 +194,9 @@ button.reference[data-merge-target] { background: var(--selection); box-shadow: 
 .ref-icon.tag { color: #e3be88; }
 .ref-folder { min-height: 36px; color: var(--muted); }
 .folder-icon { flex: none; color: #5b8a85; }
-.tracking-status { margin-left: auto; flex: none; display: inline-flex; gap: 5px; font-size: 11px; font-variant-numeric: tabular-nums; }
+.tracking-status { margin-left: auto; flex: none; display: inline-flex; align-items: baseline; gap: 6px; font-size: 11px; font-variant-numeric: tabular-nums; }
+/* Sit each arrow on the baseline at digit height so it lines up with the number beside it. */
+.tracking-status svg { height: 0.72em; width: auto; margin-right: 2px; vertical-align: 0; overflow: visible; }
 .tracking-status .ahead { color: #a9e1b6; }
 .tracking-status .behind { color: #9eb6fa; }
 .tracking-status.gone { color: #f4b2b3; }
