@@ -53,6 +53,8 @@ export type RepositoryTab = { path: string; name: string } & ({ repo: Repository
 export type TabSession = { tabs: RepositoryTab[]; activePath: string | null };
 export type RepositoryUpdate = { repo: Repository } | { refreshError: string };
 export type RemoteAction = 'pull' | 'push';
+export type SoloTarget = { kind: 'branch' | 'remote'; name: string };
+export type SoloHistory = { commits: Commit[]; hasOlderCommits: boolean };
 export type BranchStart = { kind: 'commit' | 'branch' | 'remote'; name: string };
 export type RemoteBranchTarget = { trackingName: string; remote: string; ref: string; id: string };
 export type CommitAgent = 'codex' | 'claude' | 'copilot';
@@ -126,7 +128,9 @@ export type Titan = {
   generateCommitMessage: (repository: string, agent: CommitAgent) => Promise<CommitDraft>;
   switchBranch: (repository: string, branch: string, create: boolean, start?: BranchStart) => Promise<RepositoryUpdate>;
   onCreateBranchFrom: (listener: (repository: string, start: BranchStart) => void) => () => void;
-  branchMenu: (repository: string, branch: string, kind: 'branch' | 'remote') => Promise<void>;
+  branchMenu: (repository: string, branch: string, kind: 'branch' | 'remote', soloed: boolean) => Promise<void>;
+  soloHistory: (repository: string, branch: string, kind: 'branch' | 'remote') => Promise<SoloHistory>;
+  onSolo: (listener: (repository: string, target?: SoloTarget) => void) => () => void;
   onRenameBranch: (listener: (repository: string, branch: string) => void) => () => void;
   onDeleteBranch: (listener: (repository: string, branch: string, kind: 'branch' | 'remote') => void) => () => void;
   onCheckoutRemoteBranch: (listener: (repository: string, branch: string) => void) => () => void;

@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, deleteLocalBranch, deleteRemoteBranch, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardFile, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, deleteLocalBranch, deleteRemoteBranch, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getBranchHistory, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardFile, refreshRepository, renameBranch, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { BranchStart, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
@@ -414,7 +414,15 @@ app.whenReady().then(() => {
     return reloadRepository(path);
   }));
 
-  ipcMain.handle('repo:branch-menu', (event, path: string, branch: string, kind: 'branch' | 'remote') => {
+  ipcMain.handle('repo:solo-history', async (event, path: string, branch: string, kind: 'branch' | 'remote') => {
+    const repo = requireRepository(event, path);
+    if (!repo.refs.some((ref) => ref.kind === kind && ref.name === branch)) throw new Error('This branch is no longer in the repository list.');
+    let history: Awaited<ReturnType<typeof getBranchHistory>> | undefined;
+    await searchCommits(path, async () => (history = await getBranchHistory(path, kind, branch)).commits);
+    return history!;
+  });
+
+  ipcMain.handle('repo:branch-menu', (event, path: string, branch: string, kind: 'branch' | 'remote', soloed: unknown) => {
     const owner = requireWindow(event);
     const repo = requireRepository(event, path);
     if (!hasBranch(repo, branch, kind)) throw new Error('This branch is no longer in the repository list.');
@@ -424,6 +432,11 @@ app.whenReady().then(() => {
     if (repo.refs.some((ref) => ref.kind === kind && ref.name === branch)) {
       items.push({ id: 'create-branch-from-branch', label: 'Create branch here…', click: () => {
         if (!owner.isDestroyed()) owner.webContents.send('repo:create-branch-requested', path, { kind, name: branch });
+      } });
+    }
+    if (repo.refs.some((ref) => ref.kind === kind && ref.name === branch)) {
+      items.push({ id: 'solo-branch', label: soloed === true ? 'Show all branches' : 'Solo branch', click: () => {
+        if (!owner.isDestroyed()) owner.webContents.send('repo:solo-requested', path, soloed === true ? undefined : { kind, name: branch });
       } });
     }
     if (kind === 'remote') items.push({ id: 'checkout-remote-branch', label: 'Check out branch', click: () => {

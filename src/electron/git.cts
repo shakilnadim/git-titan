@@ -132,6 +132,15 @@ async function loadHistory(path: string, state: Awaited<ReturnType<typeof reposi
   return { path, name: basename(path), wslDistro: wslLocation(path)?.distro, ...state, commits: commits.slice(0, historyLimit), hasOlderCommits: commits.length > historyLimit };
 }
 
+export async function getBranchHistory(path: string, kind: 'branch' | 'remote', name: string) {
+  // ponytail: same bounded page as the full history, but walking only the soloed branch.
+  const commits = parseCommits(await git(path, [
+    'log', '--author-date-order', ...logOptions, `--max-count=${historyLimit + 1}`,
+    `refs/${kind === 'branch' ? 'heads' : 'remotes'}/${name}`, '--',
+  ]));
+  return { commits: commits.slice(0, historyLimit), hasOlderCommits: commits.length > historyLimit };
+}
+
 export async function findCommitsBySha(path: string, query: string) {
   if (!/^[0-9a-f]{4,64}$/i.test(query)) throw new Error('Enter at least 4 hexadecimal characters from a commit SHA.');
   const objects = await git(path, ['rev-parse', `--disambiguate=${query.toLowerCase()}`]);

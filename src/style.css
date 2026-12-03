@@ -9,6 +9,7 @@
   --line: #2a333c;
   --muted: #9aa9b5;
   --accent: #b1efaa;
+  --solo: #efb479;
   --selection: #223a30;
   --divider-size: 6px;
   --mono: 'Cascadia Code', 'SF Mono', Consolas, 'Liberation Mono', monospace;
@@ -201,6 +202,14 @@ button.reference[data-merge-target] { background: var(--selection); box-shadow: 
 .tracking-status .behind { color: #9eb6fa; }
 .tracking-status.gone { color: #f4b2b3; }
 .tracking-status + .head-dot { margin-left: 0; }
+.solo-pill { flex: none; padding: 1px 5px; border-radius: 4px; background: var(--solo); color: #1d150a; font-size: 9px; font-weight: 750; letter-spacing: .06em; text-transform: uppercase; }
+.reference.soloed { box-shadow: inset 2px 0 var(--solo); }
+.reference.soloed > .truncate { color: var(--solo); }
+.pane-heading-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.solo-title { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--solo); }
+.history.soloing { box-shadow: inset 0 2px var(--solo); }
+.history.soloing > .pane-heading { margin-top: 2px; background: #2a2219; border-bottom-color: #5c4529; }
+.solo-exit { border-color: #5c4529; color: var(--solo); }
 .head-dot { margin-left: auto; flex: none; height: 6px; width: 6px; border-radius: 100%; background: var(--accent); }
 
 .history-scroll { flex: 1; overflow: hidden auto; min-height: 0; scrollbar-gutter: stable; }

@@ -1085,10 +1085,10 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     const renameField = references.getByRole('textbox', { name: 'New branch name' });
     const rename = references.getByRole('button', { name: 'Rename', exact: true });
     assert.deepEqual(await chooseBranchAction(topicBranch, 'copy-branch-name'), {
-      labels: ['Copy branch name', 'Create branch here…', 'Rename branch', 'Delete branch…'], disabled: ['delete-local-branch'], copied: 'topic/titan',
+      labels: ['Copy branch name', 'Create branch here…', 'Solo branch', 'Rename branch', 'Delete branch…'], disabled: ['delete-local-branch'], copied: 'topic/titan',
     });
     assert.deepEqual(await chooseBranchAction(references.getByRole('button', { name: 'origin/main', exact: true }), 'copy-branch-name'), {
-      labels: ['Copy branch name', 'Create branch here…', 'Check out branch', 'Delete remote branch…'], disabled: [], copied: 'origin/main',
+      labels: ['Copy branch name', 'Create branch here…', 'Solo branch', 'Check out branch', 'Delete remote branch…'], disabled: [], copied: 'origin/main',
     });
     await chooseBranchAction(topicBranch, 'rename-branch');
     assert.equal(await renameField.inputValue(), 'topic/titan');
@@ -2313,6 +2313,85 @@ test('close file views with Escape and refresh open local diffs after edits', { 
     await diff.waitFor({ state: 'hidden', timeout: 1_000 });
     writeFileSync(join(repo, '.gitignore'), '');
     await file.waitFor({ state: 'visible', timeout: 7_000 });
+  } finally {
+    await app.close();
+  }
+});
+
+test('solo a branch to show only its history', { timeout: 30_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-solo-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const commit = (subject) => {
+    writeFileSync(join(repo, 'log.txt'), `${subject}\n`);
+    git('add', 'log.txt');
+    git('commit', '-qm', subject);
+  };
+  git('init', '-qb', 'main');
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'commit.gpgsign', 'false');
+  commit('Shared base');
+  git('switch', '-qc', 'feature');
+  commit('Feature work');
+  git('switch', '-q', 'main');
+  commit('Main only work');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository' }).click();
+    const subjects = (region) => region.locator('.commit-row .commit-summary > .truncate').allTextContents();
+    const fullHistory = page.getByRole('region', { name: 'Commit history', exact: true });
+    await fullHistory.getByText('Main only work').waitFor();
+    assert.deepEqual((await subjects(fullHistory)).sort(), ['Feature work', 'Main only work', 'Shared base']);
+
+    const references = page.getByRole('complementary', { name: 'Repository references' });
+    const feature = references.getByRole('button', { name: 'feature', exact: true });
+    async function soloMenu(open) {
+      await app.evaluate(({ Menu }) => {
+        globalThis.soloLabel = undefined;
+        const popup = Menu.prototype.popup;
+        Menu.prototype.popup = function () {
+          Menu.prototype.popup = popup;
+          const item = this.getMenuItemById('solo-branch');
+          globalThis.soloLabel = item.label;
+          item.click();
+        };
+      });
+      await open();
+      for (;;) {
+        const label = await app.evaluate(() => globalThis.soloLabel);
+        if (label) return label;
+        await new Promise((done) => setTimeout(done, 20));
+      }
+    }
+
+    assert.equal(await soloMenu(() => feature.click({ button: 'right' })), 'Solo branch');
+    const soloHistory = page.getByRole('region', { name: 'Commit history of feature' });
+    await soloHistory.getByText('Feature work').waitFor();
+    assert.deepEqual(await subjects(soloHistory), ['Feature work', 'Shared base']);
+    await soloHistory.locator('.solo-title', { hasText: 'feature' }).waitFor();
+    await feature.getByRole('img', { name: 'Soloed in commit history' }).waitFor();
+
+    assert.equal(await soloMenu(() => feature.click({ button: 'right' })), 'Show all branches');
+    await fullHistory.getByText('Main only work').waitFor();
+    assert.equal(await feature.locator('.solo-pill').count(), 0);
+
+    await soloMenu(() => feature.click({ button: 'right' }));
+    await soloHistory.getByText('Feature work').waitFor();
+    await soloHistory.getByRole('button', { name: 'Show all branches' }).click();
+    await fullHistory.getByText('Main only work').waitFor();
+
+    await soloMenu(() => feature.click({ button: 'right' }));
+    await soloHistory.waitFor();
+    git('branch', '-qD', 'feature');
+    await fullHistory.getByText('Main only work').waitFor({ timeout: 10_000 });
   } finally {
     await app.close();
   }

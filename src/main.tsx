@@ -6,7 +6,7 @@ import { hunkHeader, parseTextHunks } from './diff-hunks';
 import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
 import { HistoryColumns, PaneDivider, PaneLayoutProvider, ResizableList } from './pane-layout';
 import { RepositorySearch, searchModeFromShortcut, type SearchMode } from './repository-search';
-import type { BranchStart, ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, CommitOperation, CommitOperationAction, ConflictDetails, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, StashAction, StashDetails, StashEntry, StashGroup, TabSession, TextDiffHunk } from './shared';
+import type { BranchStart, ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, CommitOperation, CommitOperationAction, ConflictDetails, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, SoloHistory, SoloTarget, StashAction, StashDetails, StashEntry, StashGroup, TabSession, TextDiffHunk } from './shared';
 import './style.css';
 
 const colors = ['#96d8a2', '#87b8f5', '#d4a4fa', '#efb479', '#70cecb', '#ec91a8'];
@@ -327,10 +327,11 @@ function StashSection({ stashes, selected, open, onOpenChange, onSelect, control
   </details>;
 }
 
-function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actionForm, setActionForm, onSelect, onSelectStash, onBranchChanged, onMergeChanged, onSuccess, stashControls, onError }: {
+function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash, actionForm, setActionForm, onSelect, onSelectStash, onBranchChanged, onMergeChanged, onSuccess, stashControls, onError }: {
   repo: Repository;
   selected: string;
   selectedBranch?: Ref;
+  solo?: SoloTarget;
   stashes?: StashEntry[];
   selectedStash?: StashEntry;
   actionForm?: RepositoryForm;
@@ -470,7 +471,7 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
     event.preventDefault();
     if (busy) return;
     try {
-      await window.titan.branchMenu(repo.path, branch, kind);
+      await window.titan.branchMenu(repo.path, branch, kind, solo?.kind === kind && solo.name === branch);
     } catch (reason) {
       onError(message(reason));
     }
@@ -515,7 +516,8 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
         const current = local && ref.name === repo.branch;
         const pressed = !current && selectedBranch?.kind === ref.kind && selectedBranch.name === ref.name && selectedBranch.id === ref.id;
         const visible = available.has(ref.id);
-        return <button className="reference" key={ref.name} style={depth ? { paddingLeft: 13 + depth * 14 } : undefined}
+        const soloed = branch && solo?.kind === ref.kind && solo.name === ref.name;
+        return <button className={soloed ? 'reference soloed' : 'reference'} key={ref.name} style={depth ? { paddingLeft: 13 + depth * 14 } : undefined}
           aria-label={ref.name} ref={current ? currentBranchButton : undefined} type="button" data-merge-target={local && dropTarget === ref.name ? '' : undefined}
           disabled={local ? busy : !branch && !visible} aria-current={(current || (!branch && ref.id === selected)) ? 'true' : undefined}
           aria-pressed={branch && !current ? pressed : undefined}
@@ -556,6 +558,7 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
           onContextMenu={ref.kind === 'tag' ? undefined : (event) => void openBranchMenu(event, ref.name, local ? 'branch' : 'remote')}>
           <span className={`ref-icon ${ref.kind}`} aria-hidden="true">{ref.kind === 'tag' ? '◇' : '⑂'}</span>
           <span className="truncate">{depth ? ref.name.slice(ref.name.lastIndexOf('/') + 1) : ref.name}</span>
+          {soloed && <span className="solo-pill" role="img" aria-label="Soloed in commit history" title="Soloed in commit history">Solo</span>}
           <TrackingStatus tracking={ref.tracking} />
           {current && <span className="head-dot" aria-hidden="true" />}
         </button>;
@@ -656,8 +659,10 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
   </aside>;
 }
 
-function History({ repo, stashes, selected, localFiles, lineStats, covered, pullSources, loadingSources, onLoadSources, onSelect, onCommitMenu, onSelectStash, onStashMenu }: {
+function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineStats, covered, pullSources, loadingSources, onLoadSources, onSelect, onCommitMenu, onSelectStash, onStashMenu }: {
   repo: Repository;
+  solo?: { target: SoloTarget; loading: boolean };
+  onExitSolo: () => void;
   stashes?: StashEntry[];
   selected: HistorySelection;
   localFiles?: number;
@@ -699,10 +704,18 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
     return byCommit;
   }, [repo.refs, repo.remotes]);
 
-  return <section className="history" aria-label="Commit history" inert={covered}>
-    <div className="pane-heading"><span>Commit history</span>
-      {repo.remotes.length > 0 && <button type="button" className="refresh-changes" disabled={loadingSources} onClick={onLoadSources}
-        title="Look up source branches for merged GitHub pull requests">{loadingSources ? 'Loading PR sources…' : 'Load GitHub PR sources'}</button>}
+  return <section className={solo ? 'history soloing' : 'history'} aria-label={solo ? `Commit history of ${solo.target.name}` : 'Commit history'} inert={covered}>
+    <div className="pane-heading">
+      {solo ? <span className="solo-title" title={`Showing only the history of ${solo.target.kind === 'remote' ? 'remote branch' : 'branch'} ${solo.target.name}`}>
+        <span className="solo-pill">Solo</span>
+        <span className={`ref-icon ${solo.target.kind}`} aria-hidden="true">⑂</span>
+        <span className="truncate">{solo.target.name}</span>
+      </span> : <span>Commit history</span>}
+      <span className="pane-heading-actions">
+        {repo.remotes.length > 0 && <button type="button" className="refresh-changes" disabled={loadingSources} onClick={onLoadSources}
+          title="Look up source branches for merged GitHub pull requests">{loadingSources ? 'Loading PR sources…' : 'Load GitHub PR sources'}</button>}
+        {solo && <button type="button" className="refresh-changes solo-exit" onClick={onExitSolo} title="Stop soloing and show every branch">Show all branches</button>}
+      </span>
     </div>
     <div className="history-scroll">
       <HistoryColumns key={repo.path} repository={repo.path} graphWidth={graph.width}>
@@ -720,7 +733,7 @@ function History({ repo, stashes, selected, localFiles, lineStats, covered, pull
             </span>}
           </span></span><span /><span /><span />
         </button>
-        {repo.commits.length === 0 && <p className="panel-note">This repository has no commits yet.</p>}
+        {repo.commits.length === 0 && <p className="panel-note">{solo?.loading ? `Loading ${solo.target.name} history…` : 'This repository has no commits yet.'}</p>}
         {entries.map((historyEntry, index) => {
           if (historyEntry.kind === 'stash') {
             const entry = historyEntry.stash;
@@ -1452,6 +1465,8 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
 }) {
   const [selected, setSelected] = useState<HistorySelection>(null);
   const [selectedBranch, setSelectedBranch] = useState<Ref>();
+  const [solo, setSolo] = useState<SoloTarget>();
+  const [soloHistory, setSoloHistory] = useState<SoloHistory & { target: SoloTarget }>();
   const [searchCommit, setSearchCommit] = useState<Commit>();
   const [fileHistory, setFileHistory] = useState<OpenFileHistory>();
   const pendingCommitSelection = useRef<string | null>(null);
@@ -1482,7 +1497,11 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
   const workspace = useRef<HTMLDivElement>(null);
   const statusRequest = useRef<Promise<LocalChanges | undefined> | undefined>(undefined);
   const lineStatsRequest = useRef<Promise<LocalLineStats | undefined> | undefined>(undefined);
-  const commit = repo.commits.find(({ id }) => id === selected) ?? (searchCommit?.id === selected ? searchCommit : undefined);
+  const soloId = solo && repo.refs.find((ref) => ref.kind === solo.kind && ref.name === solo.name)?.id;
+  const soloView = solo && soloHistory?.target === solo ? soloHistory : undefined;
+  const findCommit = (id: unknown) => repo.commits.find((entry) => entry.id === id) ?? soloView?.commits.find((entry) => entry.id === id)
+    ?? (searchCommit?.id === id ? searchCommit : undefined);
+  const commit = findCommit(selected);
   const stash = selected && typeof selected === 'object' ? selected : undefined;
   const destination = repo.upstream ? `${repo.upstream.remote}/${repo.upstream.ref.slice('refs/heads/'.length)}` : undefined;
   const diffKind = file && ('stashId' in file ? `${file.stashId}:${file.stashGroup}` : 'group' in file ? file.group : file.commitId);
@@ -1491,6 +1510,13 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     : changes?.squashSource ? { expected: changes.squashSource, squash: true } : undefined;
   const pendingCommitOperation = changes?.commitOperation;
   const localFiles = useMemo(() => changes ? new Set([...changes.staged, ...changes.unstaged].map(({ path }) => path)).size : 0, [changes]);
+  const historyRepo = useMemo(() => solo ? { ...repo, commits: soloView?.commits ?? [], hasOlderCommits: soloView?.hasOlderCommits ?? false } : repo, [repo, solo, soloView]);
+  // A soloed history keeps only the stashes made on that branch's commits.
+  const historyStashes = useMemo(() => {
+    if (!solo || !stashes) return stashes;
+    const ids = new Set(soloView?.commits.map(({ id }) => id));
+    return stashes.filter(({ base }) => ids.has(base));
+  }, [solo, soloView, stashes]);
   const isConflict = Boolean(file && 'group' in file && file.group === 'unstaged' && conflicts.some((conflict) => conflict.path === file.path));
   const editableDiff = file && 'group' in file && !isConflict && !discardingFile ? file : undefined;
   const canDiscardHunk = editableDiff && changes?.[editableDiff.group].some(({ path, status }) => path === editableDiff.path && status === 'M');
@@ -1613,7 +1639,7 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     let active = true;
     const unsubscribe = window.titan.onEditCommitMessage((path, id) => {
       if (path !== repo.path || applyingCommit || syncing) return;
-      const target = repo.commits.find((entry) => entry.id === id) ?? (searchCommit?.id === id ? searchCommit : undefined);
+      const target = findCommit(id);
       if (!target) return;
       const { branch, head } = repo;
       window.titan.details(repo.path, id).then(({ message }) => {
@@ -1621,13 +1647,39 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
       }, (reason) => { if (active) setSidebarError(message(reason)); });
     });
     return () => { active = false; unsubscribe(); };
-  }, [repo, searchCommit, applyingCommit, syncing]);
+  }, [repo, searchCommit, soloView, applyingCommit, syncing]);
 
   useEffect(() => window.titan.onCommitOperation((path, id, operation) => {
     if (path !== repo.path || applyingCommit || syncing) return;
-    const target = repo.commits.find((entry) => entry.id === id) ?? (searchCommit?.id === id ? searchCommit : undefined);
+    const target = findCommit(id);
     if (target) setCommitToApply({ commit: target, operation, branch: repo.branch, head: repo.head });
-  }), [repo, searchCommit, applyingCommit, syncing]);
+  }), [repo, searchCommit, soloView, applyingCommit, syncing]);
+
+  useEffect(() => window.titan.onSolo((path, target) => {
+    if (path === repo.path) setSolo(target);
+  }), [repo.path]);
+
+  useEffect(() => {
+    if (!solo) {
+      setSoloHistory(undefined);
+      return;
+    }
+    if (!soloId) {
+      // The soloed branch was deleted or renamed.
+      setSolo(undefined);
+      showSuccess(`${solo.name} no longer exists. Showing all branches.`);
+      return;
+    }
+    let active = true;
+    window.titan.soloHistory(repo.path, solo.name, solo.kind).then((history) => {
+      if (active) setSoloHistory({ ...history, target: solo });
+    }, (reason) => {
+      if (!active) return;
+      setSolo(undefined);
+      setSidebarError(message(reason));
+    });
+    return () => { active = false; };
+  }, [repo.path, solo, soloId, showSuccess]);
 
   useEffect(() => {
     let request = 0;
@@ -1966,7 +2018,7 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
       </>}
     </div>
     <div className="workspace" ref={workspace} hidden={Boolean(fileHistory)}>
-      <Sidebar repo={repo} selected={commit?.id ?? ''} selectedBranch={selectedBranch} stashes={stashes} selectedStash={stash} actionForm={actionForm} setActionForm={setActionForm}
+      <Sidebar repo={repo} selected={commit?.id ?? ''} selectedBranch={selectedBranch} solo={solo} stashes={stashes} selectedStash={stash} actionForm={actionForm} setActionForm={setActionForm}
         onSelect={(ref, visible) => {
           const branch = ref.kind === 'tag' ? undefined : ref;
           if (visible) selectRef(ref.id, branch);
@@ -1976,7 +2028,8 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
         stashControls={{ busy: stashBusy || Boolean(syncing), run: runStash, remove: setStashToRemove, menu: openStashMenu }} />
       <PaneDivider pane="references" />
       <div className="center-pane">
-        <History repo={repo} stashes={stashes} selected={selected} localFiles={changes ? localFiles : undefined} lineStats={lineStats}
+        <History repo={historyRepo} solo={solo && { target: solo, loading: !soloView }} onExitSolo={() => setSolo(undefined)}
+          stashes={historyStashes} selected={selected} localFiles={changes ? localFiles : undefined} lineStats={lineStats}
           pullSources={pullSources} loadingSources={loadingSources} onLoadSources={() => void loadPullRequestSources(true)}
           covered={Boolean(file)} onSelect={selectCommit} onCommitMenu={openCommitMenu} onSelectStash={selectStash} onStashMenu={openStashMenu} />
         {file && <FileDiff key={`${diffKind}\0${file.path}`} path={repo.path} file={file} onClose={closeDiff}

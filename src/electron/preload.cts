@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { BranchStart, ChangeGroup, CommandEntry, CommitOperation, Titan } from '../shared.js';
+import type { BranchStart, ChangeGroup, CommandEntry, CommitOperation, SoloTarget, Titan } from '../shared.js';
 
 const titan: Titan = {
   isMac: process.platform === 'darwin',
@@ -69,7 +69,13 @@ const titan: Titan = {
     ipcRenderer.on('repo:create-branch-requested', handle);
     return () => { ipcRenderer.off('repo:create-branch-requested', handle); };
   },
-  branchMenu: (path, branch, kind) => ipcRenderer.invoke('repo:branch-menu', path, branch, kind),
+  branchMenu: (path, branch, kind, soloed) => ipcRenderer.invoke('repo:branch-menu', path, branch, kind, soloed),
+  soloHistory: (path, branch, kind) => ipcRenderer.invoke('repo:solo-history', path, branch, kind),
+  onSolo: (listener) => {
+    const handle = (_event: unknown, path: string, target?: SoloTarget) => listener(path, target);
+    ipcRenderer.on('repo:solo-requested', handle);
+    return () => { ipcRenderer.off('repo:solo-requested', handle); };
+  },
   onRenameBranch: (listener) => {
     const handle = (_event: unknown, path: string, branch: string) => listener(path, branch);
     ipcRenderer.on('repo:rename-requested', handle);
