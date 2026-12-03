@@ -38,6 +38,7 @@ export type ChangeGroup = 'staged' | 'unstaged';
 export type DiscardFileTarget = { group: ChangeGroup; file: ChangedFile; version: string };
 export type DiscardHunkTarget = { group: ChangeGroup; path: string; hunk: string; lineOffsets?: number[] };
 export type CommitOperation = 'revert' | 'cherry-pick';
+export type ResetMode = 'soft' | 'mixed' | 'hard';
 export type PendingCommitOperation = { operation: CommitOperation; id: string };
 export type CommitOperationAction = { kind: 'start'; operation: CommitOperation; id: string; branch: string; head: string; mainline?: number }
   | { kind: 'continue' | 'abort'; pending: PendingCommitOperation };
@@ -102,6 +103,8 @@ export type Titan = {
   commitOperation: (repository: string, action: CommitOperationAction) => Promise<RepositoryUpdate & { error?: string }>;
   onEditCommitMessage: (listener: (repository: string, id: string) => void) => () => void;
   editCommitMessage: (repository: string, id: string, message: string, branch: string, head: string) => Promise<RepositoryUpdate & { id?: string; error?: string }>;
+  onResetToCommit: (listener: (repository: string, id: string) => void) => () => void;
+  resetToCommit: (repository: string, id: string, mode: ResetMode, branch: string, head: string) => Promise<RepositoryUpdate & { error?: string }>;
   findCommitsBySha: (repository: string, query: string) => Promise<Commit[]>;
   findCommitsByMessage: (repository: string, query: string) => Promise<Commit[]>;
   trackedFiles: (repository: string) => Promise<string[]>;

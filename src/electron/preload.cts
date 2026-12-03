@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { BranchStart, ChangeGroup, CommandEntry, CommitOperation, SoloTarget, Titan } from '../shared.js';
+import type { BranchStart, ChangeGroup, CommandEntry, CommitOperation, ResetMode, SoloTarget, Titan } from '../shared.js';
 
 const titan: Titan = {
   isMac: process.platform === 'darwin',
@@ -31,6 +31,12 @@ const titan: Titan = {
     return () => { ipcRenderer.off('repo:edit-commit-message-requested', handle); };
   },
   editCommitMessage: (path, id, message, branch, head) => ipcRenderer.invoke('repo:edit-commit-message', path, id, message, branch, head),
+  onResetToCommit: (listener) => {
+    const handle = (_event: unknown, path: string, id: string) => listener(path, id);
+    ipcRenderer.on('repo:reset-to-commit-requested', handle);
+    return () => { ipcRenderer.off('repo:reset-to-commit-requested', handle); };
+  },
+  resetToCommit: (path, id, mode: ResetMode, branch, head) => ipcRenderer.invoke('repo:reset-to-commit', path, id, mode, branch, head),
   findCommitsBySha: (path, query) => ipcRenderer.invoke('search:sha', path, query),
   findCommitsByMessage: (path, query) => ipcRenderer.invoke('search:message', path, query),
   trackedFiles: (path) => ipcRenderer.invoke('search:files', path),

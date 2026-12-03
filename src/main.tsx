@@ -6,7 +6,7 @@ import { hunkHeader, parseTextHunks } from './diff-hunks';
 import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
 import { HistoryColumns, PaneDivider, PaneLayoutProvider, ResizableList } from './pane-layout';
 import { RepositorySearch, searchModeFromShortcut, type SearchMode } from './repository-search';
-import type { BranchStart, ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, CommitOperation, CommitOperationAction, ConflictDetails, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, SoloHistory, SoloTarget, StashAction, StashDetails, StashEntry, StashGroup, TabSession, TextDiffHunk } from './shared';
+import type { BranchStart, ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, CommitOperation, CommitOperationAction, ConflictDetails, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, ResetMode, SoloHistory, SoloTarget, StashAction, StashDetails, StashEntry, StashGroup, TabSession, TextDiffHunk } from './shared';
 import './style.css';
 
 const colors = ['#96d8a2', '#87b8f5', '#d4a4fa', '#efb479', '#70cecb', '#ec91a8'];
@@ -1427,6 +1427,33 @@ function CommitOperationDialog({ commit, branch, head, operation, onConfirm, onD
   </Popup>;
 }
 
+const resetModes: [ResetMode, string, string][] = [
+  ['soft', 'Soft', 'Keep all changes staged.'],
+  ['mixed', 'Mixed', 'Keep all changes in the working tree, unstaged.'],
+  ['hard', 'Hard', 'Discard all uncommitted changes and the changes of the commits after this one.'],
+];
+
+function ResetDialog({ commit, branch, head, onConfirm, onDismiss }: {
+  commit: Commit; branch: string; head: string; onConfirm: (mode: ResetMode) => void; onDismiss: () => void;
+}) {
+  const [mode, setMode] = useState<ResetMode>('mixed');
+  return <Popup heading="Reset to this commit?" onDismiss={onDismiss} actions={<>
+    <button className="open-button secondary" type="button" autoFocus onClick={onDismiss}>Cancel</button>
+    <button className={`open-button${mode === 'hard' ? ' danger-button' : ''}`} type="button" onClick={() => onConfirm(mode)}>
+      {mode === 'hard' ? 'Reset and discard changes' : 'Reset'}</button>
+  </>}>
+    Move <strong>{branch || `detached HEAD at ${head.slice(0, 7)}`}</strong> to{' '}
+    <strong>{commit.subject || '(no subject)'}</strong> (<code>{commit.id.slice(0, 7)}</code>)?
+    <fieldset className="reset-modes">
+      <legend>Reset mode</legend>
+      {resetModes.map(([value, label, description]) => <label key={value}>
+        <input type="radio" name="reset-mode" value={value} checked={mode === value} onChange={() => setMode(value)} />
+        <span><strong>{label}</strong> · {description}</span>
+      </label>)}
+    </fieldset>
+  </Popup>;
+}
+
 function EditMessageDialog({ heading, label, initial, multiline, note, onSave, onDismiss }: {
   heading: string; label: string; initial: string; multiline?: boolean; note?: ReactNode; onSave: (text: string) => void; onDismiss: () => void;
 }) {
@@ -1487,6 +1514,7 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
   const [commitToApply, setCommitToApply] = useState<{ commit: Commit; operation: CommitOperation; branch: string; head: string }>();
   const [commitToAbort, setCommitToAbort] = useState<PendingCommitOperation>();
   const [commitToEdit, setCommitToEdit] = useState<{ commit: Commit; message: string; branch: string; head: string }>();
+  const [commitToReset, setCommitToReset] = useState<{ commit: Commit; branch: string; head: string }>();
   const [stashToRename, setStashToRename] = useState<StashEntry>();
   const [applyingCommit, setApplyingCommit] = useState(false);
   const [pullSources, setPullSources] = useState<ReadonlyMap<string, PullRequestSource>>(() => new Map());
@@ -1648,6 +1676,12 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     });
     return () => { active = false; unsubscribe(); };
   }, [repo, searchCommit, soloView, applyingCommit, syncing]);
+
+  useEffect(() => window.titan.onResetToCommit((path, id) => {
+    if (path !== repo.path || applyingCommit || syncing) return;
+    const target = findCommit(id);
+    if (target) setCommitToReset({ commit: target, branch: repo.branch, head: repo.head });
+  }), [repo, searchCommit, soloView, applyingCommit, syncing]);
 
   useEffect(() => window.titan.onCommitOperation((path, id, operation) => {
     if (path !== repo.path || applyingCommit || syncing) return;
@@ -1931,6 +1965,27 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     }
   }
 
+  async function resetToCommit(target: NonNullable<typeof commitToReset>, mode: ResetMode) {
+    setCommitToReset(undefined);
+    setApplyingCommit(true);
+    const feedback = `Reset ${target.branch || 'HEAD'} to ${target.commit.id.slice(0, 7)}.`;
+    try {
+      const result = await window.titan.resetToCommit(repo.path, target.commit.id, mode, target.branch, target.head);
+      if ('repo' in result) {
+        onRepositoryUpdate(result.repo);
+        if (!result.error) selectCommit(target.commit.id);
+      }
+      if ('refreshError' in result) setSidebarError(`${result.error ?? feedback}\nCould not refresh the commit history.\n${result.refreshError}`);
+      else if (result.error) setSidebarError(result.error);
+      else showSuccess(feedback);
+    } catch (reason) {
+      setSidebarError(message(reason));
+    } finally {
+      await refreshChanges(true);
+      setApplyingCommit(false);
+    }
+  }
+
   async function conflictResolved(previous: FileSelection) {
     const updated = await refreshChanges(true);
     if (!updated) return;
@@ -2089,6 +2144,8 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
       note={commitToEdit.commit.id === commitToEdit.head ? undefined
         : 'The commits after this one are rewritten too. If they were pushed, the branch needs a force push.'}
       onDismiss={() => setCommitToEdit(undefined)} onSave={(text) => void saveCommitMessage(commitToEdit, text)} />}
+    {commitToReset && <ResetDialog {...commitToReset}
+      onDismiss={() => setCommitToReset(undefined)} onConfirm={(mode) => void resetToCommit(commitToReset, mode)} />}
     {stashToRename && <EditMessageDialog heading="Edit stash message" label="Stash message" initial={stashToRename.summary}
       onDismiss={() => setStashToRename(undefined)} onSave={(text) => {
         setStashToRename(undefined);

@@ -2589,3 +2589,92 @@ test('force push with lease after editing a pushed commit message', { timeout: 4
     await app.close();
   }
 });
+
+test('reset the checked-out branch to a commit with each mode', { timeout: 45_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-reset-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const write = (file, content) => writeFileSync(join(repo, file), `${content}\n`);
+  git('init', '-qb', 'main');
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.autocrlf', 'false');
+  const commits = [];
+  for (const name of ['a', 'b', 'c', 'd']) {
+    write(`${name}.txt`, name.toUpperCase());
+    git('add', '.');
+    git('commit', '-qm', `Add ${name}`);
+    commits.push(git('rev-parse', 'HEAD'));
+  }
+  const [, second, third, fourth] = commits;
+  git('branch', 'keep');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository' }).click();
+    const row = (id) => page.locator(`[data-commit-id="${id}"]`);
+    async function menu(id, open) {
+      await app.evaluate(({ Menu }, id) => {
+        globalThis.lastMenuItem = undefined;
+        const popup = Menu.prototype.popup;
+        Menu.prototype.popup = function () {
+          Menu.prototype.popup = popup;
+          globalThis.lastMenuItem = { enabled: this.getMenuItemById(id).enabled };
+          if (globalThis.lastMenuItem.enabled) this.getMenuItemById(id).click();
+        };
+      }, id);
+      await open();
+      for (;;) {
+        const item = await app.evaluate(() => globalThis.lastMenuItem);
+        if (item) return item;
+        await new Promise((done) => setTimeout(done, 20));
+      }
+    }
+    const dialog = page.getByRole('dialog', { name: 'Reset to this commit?' });
+    async function reset(id, mode, button = 'Reset') {
+      await menu('reset-to-commit', () => row(id).click({ button: 'right' }));
+      await dialog.getByRole('radio', { name: new RegExp(`^${mode}`) }).check();
+      await dialog.getByRole('button', { name: button }).click();
+    }
+
+    await row(fourth).waitFor();
+    assert.deepEqual(await menu('reset-to-commit', () => row(fourth).click({ button: 'right' })), { enabled: false });
+
+    await reset(third, 'Soft');
+    await page.getByRole('status').filter({ hasText: `Reset main to ${third.slice(0, 7)}.` }).waitFor();
+    assert.equal(git('rev-parse', 'HEAD'), third);
+    assert.equal(git('status', '--porcelain'), 'A  d.txt');
+
+    await reset(second, 'Mixed');
+    await page.getByRole('status').filter({ hasText: `Reset main to ${second.slice(0, 7)}.` }).waitFor();
+    assert.equal(git('rev-parse', 'HEAD'), second);
+    assert.equal(git('status', '--porcelain'), '?? c.txt\n?? d.txt');
+    await row(second).and(page.locator('[aria-pressed="true"]')).waitFor();
+
+    // A hard reset to a commit that tracks c.txt would overwrite the untracked copy.
+    await reset(fourth, 'Hard', 'Reset and discard changes');
+    await page.getByRole('alertdialog').getByText('Move the untracked files at c.txt before resetting.').waitFor();
+    assert.equal(git('rev-parse', 'HEAD'), second);
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Close' }).click();
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+    rmSync(join(repo, 'c.txt'));
+    rmSync(join(repo, 'd.txt'));
+    write('a.txt', 'Edited A');
+    git('add', 'a.txt');
+    await reset(fourth, 'Hard', 'Reset and discard changes');
+    await page.getByRole('status').filter({ hasText: `Reset main to ${fourth.slice(0, 7)}.` }).waitFor();
+    assert.equal(git('rev-parse', 'HEAD'), fourth);
+    assert.equal(git('status', '--porcelain'), '');
+    assert.equal(readFileSync(join(repo, 'a.txt'), 'utf8'), 'A\n');
+  } finally {
+    await app.close();
+  }
+});

@@ -6,7 +6,7 @@ import { scanConflictBlocks } from '../conflicts.js';
 import { invertHunk, keepSelectedHunkChanges, locateWholeFileHunks, parseTextHunks } from '../diff-hunks.js';
 import { exec, withCommandHistory } from './commands.cjs';
 import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
-import type { ChangedFile, ChangeGroup, Commit, CommitDetails, CommitOperation, ConflictDetails, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
+import type { ChangedFile, ChangeGroup, Commit, CommitDetails, CommitOperation, ConflictDetails, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, ResetMode, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
 
 const historyLimit = 300;
 const squashSourceTrailer = 'Git-Titan-Squash-Source';
@@ -893,9 +893,9 @@ export async function applyCommitOperation(path: string, operation: CommitOperat
   await git(path, [operation, '--no-edit', ...(mainline === undefined ? [] : ['--mainline', String(mainline)]), '--', commit.id], { timeout: 120_000 });
 }
 
-async function protectIgnoredFiles(path: string, revisions: string[]) {
-  // Git's sequencer can overwrite ignored files when applying a commit.
-  const ignored = await git(path, ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z']);
+async function protectIgnoredFiles(path: string, revisions: string[], untracked = false) {
+  // Git's sequencer can overwrite ignored files when applying a commit, and a hard reset overwrites any untracked file.
+  const ignored = await git(path, ['ls-files', '--others', ...(untracked ? [] : ['--ignored', '--exclude-standard']), '--directory', '-z']);
   if (!ignored) return;
   const [files, ignoreCase] = await Promise.all([
     diffFiles(path, revisions), git(path, ['config', '--type=bool', '--get', 'core.ignoreCase'], { onExitOne: 'empty' }),
@@ -907,7 +907,7 @@ async function protectIgnoredFiles(path: string, revisions: string[]) {
     if (file.status === 'D') continue;
     const target = normalize(file.path);
     if (ignoredPaths.has(target) || paths.some((entry) => entry.startsWith(`${target}/`))) {
-      throw new Error(`Move the ignored files at ${file.path} before applying this commit.`);
+      throw new Error(`Move the ${untracked ? 'untracked' : 'ignored'} files at ${file.path} before ${untracked ? 'resetting' : 'applying this commit'}.`);
     }
     if (paths.some((entry) => target.startsWith(`${entry}/`))) {
       const exists = await lstat(join(path, file.path)).then(() => true, (error: NodeJS.ErrnoException) => {
@@ -915,7 +915,7 @@ async function protectIgnoredFiles(path: string, revisions: string[]) {
         if (error.code === 'ENOTDIR') return true;
         throw error;
       });
-      if (exists) throw new Error(`Move the ignored files blocking ${file.path} before applying this commit.`);
+      if (exists) throw new Error(`Move the ${untracked ? 'untracked' : 'ignored'} files blocking ${file.path} before ${untracked ? 'resetting' : 'applying this commit'}.`);
     }
   }
 }
@@ -986,6 +986,22 @@ export async function editCommitMessage(path: string, commit: Commit, message: s
   const ref = branch ? [`refs/heads/${branch}`] : ['--no-deref', 'HEAD'];
   await git(path, ['update-ref', '-m', `edit commit message: ${commit.id}`, ...ref, tip, head]);
   return rewritten.get(commit.id)!;
+}
+
+export async function resetToCommit(path: string, commit: Commit, mode: ResetMode, branch: string, head: string) {
+  if (mode !== 'soft' && mode !== 'mixed' && mode !== 'hard') throw new Error('Choose a valid reset mode.');
+  const [checkedOutBranch, checkedOutHead, busy, mergeHead, squash, operation] = await Promise.all([
+    currentBranch(path), git(path, ['rev-parse', '--verify', '--quiet', 'HEAD'], { onExitOne: 'empty' }),
+    hasGitState(path, ['rebase-merge', 'rebase-apply', 'sequencer']), currentMergeHead(path), squashMessage(path), getCommitOperation(path),
+  ]);
+  if (busy || mergeHead || squash.text !== undefined || operation) {
+    throw new Error('Finish the Git operation in progress before resetting.');
+  }
+  if (!checkedOutHead || checkedOutHead.trim() !== head || checkedOutBranch !== branch) {
+    throw new Error('The checkout changed. Review the current branch and try again.');
+  }
+  if (mode === 'hard') await protectIgnoredFiles(path, [head, commit.id], true);
+  await git(path, ['reset', '--quiet', `--${mode}`, commit.id, '--'], { timeout: 120_000 });
 }
 
 export async function divergedUpstream(path: string, branch: string) {
