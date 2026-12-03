@@ -16,6 +16,7 @@ const titan: Titan = {
   open: (wsl) => ipcRenderer.invoke('repo:open', wsl),
   activate: (path) => ipcRenderer.invoke('repo:activate', path),
   close: (path) => ipcRenderer.invoke('repo:close', path),
+  moveTab: (path, index) => ipcRenderer.invoke('repo:move', path, index),
   details: (path, id, manual) => ipcRenderer.invoke('repo:details', path, id, manual),
   copyCommitSha: (path, id) => ipcRenderer.invoke('repo:copy-commit-sha', path, id),
   commitMenu: (path, id) => ipcRenderer.invoke('repo:commit-menu', path, id),

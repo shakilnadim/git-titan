@@ -215,6 +215,16 @@ app.whenReady().then(() => {
     return saveSession({ ...session, activePath: path });
   });
 
+  ipcMain.handle('repo:move', (event, path: string, index: number) => {
+    requireWindow(event);
+    const from = session.tabs.findIndex((tab) => tab.path === path);
+    if (from === -1 || !Number.isInteger(index)) return session;
+    const tabs = session.tabs.filter((tab) => tab.path !== path);
+    tabs.splice(Math.max(0, Math.min(index, tabs.length)), 0, session.tabs[from]);
+    if (tabs.every((tab, position) => tab === session.tabs[position])) return session;
+    return saveSession({ ...session, tabs });
+  });
+
   ipcMain.handle('repo:close', (event, path: string) => {
     requireWindow(event);
     const index = session.tabs.findIndex((tab) => tab.path === path);

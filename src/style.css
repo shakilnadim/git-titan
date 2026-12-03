@@ -46,6 +46,7 @@ code, pre { font-family: var(--mono); }
 .tab-label { min-width: 0; height: 100%; padding: 0 9px; border: 0; border-radius: 5px; background: transparent; text-align: left; }
 .wsl-tab-label { margin-right: 4px; padding: 2px 4px; border-radius: 3px; background: #453828; color: #ffdc9f; font-size: 10px; }
 .repository-tab:hover { background: #24312f; }
+.repository-tab[data-dragging] { opacity: .45; }
 .tab-close { width: 22px; height: 22px; }
 .open-button { padding: 8px 14px; border-radius: 6px; border: 1px solid transparent; color: #142118; background: var(--accent); font-weight: 650; white-space: nowrap; }
 .open-button:hover:not(:disabled) { filter: brightness(1.08); }

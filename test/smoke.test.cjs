@@ -1431,6 +1431,11 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await references.locator('summary').filter({ hasText: 'Tags' }).click();
     await references.getByRole('separator', { name: 'Resize tags' }).waitFor({ state: 'hidden' });
     await page.getByRole('button', { name: 'Command history', exact: true }).click();
+    const tabLabels = tabs.locator('.tab-label');
+    assert.deepEqual(await tabLabels.allTextContents(), ['sample repo', 'empty repo']);
+    await tabs.locator('.repository-tab').nth(1).dragTo(tabs.locator('.repository-tab').nth(0), { targetPosition: { x: 4, y: 10 } });
+    await page.waitForFunction(() => [...document.querySelectorAll('.tab-label')].map((label) => label.textContent).join() === 'empty repo,sample repo');
+    await tabs.getByRole('button', { name: 'sample repo', exact: true, pressed: true }).waitFor();
     assert.deepEqual(errors, []);
   } finally {
     await app.close();
@@ -1442,7 +1447,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     const page = await restored.firstWindow();
     const tabs = page.getByRole('group', { name: 'Open repositories' });
     await tabs.getByRole('button', { name: 'sample repo', exact: true, pressed: true }).waitFor();
-    assert.deepEqual(await tabs.locator('.tab-label').allTextContents(), ['sample repo', 'empty repo']);
+    assert.deepEqual(await tabs.locator('.tab-label').allTextContents(), ['empty repo', 'sample repo']);
     await page.getByRole('region', { name: 'Commit history' }).getByRole('button', { name: /Commit staged plan/ }).waitFor();
     assert.equal((await page.getByRole('complementary', { name: 'Repository references' }).boundingBox()).width, paneSizes.references);
     assert.equal(await page.getByRole('button', { name: 'Local Changes', exact: true }).getAttribute('aria-pressed'), 'true');

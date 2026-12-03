@@ -96,6 +96,7 @@ export type Titan = {
   open: (wsl?: boolean) => Promise<TabSession | null>;
   activate: (path: string) => Promise<TabSession>;
   close: (path: string) => Promise<TabSession>;
+  moveTab: (path: string, index: number) => Promise<TabSession>;
   details: (repository: string, id: string, manual?: boolean) => Promise<CommitDetails>;
   copyCommitSha: (repository: string, id: string) => Promise<void>;
   commitMenu: (repository: string, id: string) => Promise<void>;

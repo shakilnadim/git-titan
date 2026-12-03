@@ -1,4 +1,4 @@
-import { Activity, Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
+import { Activity, Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type DragEvent as ReactDragEvent, type MouseEvent, type ReactNode, type SetStateAction } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CommandHistory } from './command-history';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
@@ -2168,6 +2168,8 @@ function App() {
   const nextNoticeId = useRef(0);
   const [publish, setPublish] = useState<{ path: string; branch: string; remote: string }>();
   const tabList = useRef<HTMLDivElement>(null);
+  const [draggedTab, setDraggedTab] = useState<string>();
+  const tabDrag = useRef<{ tabs: TabSession['tabs']; width: number }>(undefined);
   const active = session?.tabs.find((tab) => tab.path === session.activePath);
   const commandRepository = active?.path ?? null;
   const savedCommandHistory = useMemo(() => commandRepository !== null && readSectionOpen(commandRepository, 'commands'), [commandRepository]);
@@ -2219,6 +2221,46 @@ function App() {
     } catch (reason) {
       setError(message(reason));
     }
+  }
+
+  function startTabDrag(event: ReactDragEvent<HTMLDivElement>, path: string) {
+    if (!session) return;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('application/x-git-titan-tab', path);
+    tabDrag.current = { tabs: session.tabs, width: event.currentTarget.getBoundingClientRect().width };
+    setDraggedTab(path);
+  }
+
+  function dragTabOver(event: ReactDragEvent<HTMLDivElement>, target: string) {
+    if (!draggedTab || !tabDrag.current) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    if (target === draggedTab) return;
+    const { left, right } = event.currentTarget.getBoundingClientRect();
+    const { width } = tabDrag.current;
+    setSession((current) => {
+      if (!current) return current;
+      const from = current.tabs.findIndex((tab) => tab.path === draggedTab);
+      const to = current.tabs.findIndex((tab) => tab.path === target);
+      // Swap only once the pointer would land on the dragged tab, so tabs of different widths don't flip back and forth.
+      if (from === -1 || to === -1 || (to < from ? event.clientX > left + width : event.clientX < right - width)) return current;
+      const tabs = [...current.tabs];
+      tabs.splice(to, 0, ...tabs.splice(from, 1));
+      return { ...current, tabs };
+    });
+  }
+
+  function endTabDrag(event: ReactDragEvent<HTMLDivElement>, path: string) {
+    const original = tabDrag.current?.tabs;
+    tabDrag.current = undefined;
+    setDraggedTab(undefined);
+    if (!session || !original) return;
+    if (event.dataTransfer.dropEffect === 'none') {
+      setSession((current) => current && { ...current, tabs: original.map((tab) => current.tabs.find(({ path }) => path === tab.path) ?? tab) });
+      return;
+    }
+    const index = session.tabs.findIndex((tab) => tab.path === path);
+    if (index !== original.findIndex((tab) => tab.path === path)) void update(() => window.titan.moveTab(path, index));
   }
 
   async function open(kind: 'local' | 'wsl') {
@@ -2283,8 +2325,12 @@ function App() {
     <header className="toolbar">
       <div className="brand"><BrandMark /> Git Titan</div>
       {active && <>
-        <div ref={tabList} className="repository-tabs" role="group" aria-label="Open repositories">
-          {session?.tabs.map((tab) => <div className="repository-tab" key={tab.path} data-active={tab.path === active.path}>
+        <div ref={tabList} className="repository-tabs" role="group" aria-label="Open repositories"
+          onDragOver={(event) => { if (draggedTab) event.preventDefault(); }} onDrop={(event) => { if (draggedTab) event.preventDefault(); }}>
+          {session?.tabs.map((tab) => <div className="repository-tab" key={tab.path} data-active={tab.path === active.path}
+            data-dragging={tab.path === draggedTab || undefined} draggable
+            onDragStart={(event) => startTabDrag(event, tab.path)} onDragOver={(event) => dragTabOver(event, tab.path)}
+            onDragEnd={(event) => endTabDrag(event, tab.path)}>
             <button type="button" className="tab-label truncate" title={tab.path} aria-pressed={tab.path === active.path}
               onClick={() => void update(() => window.titan.activate(tab.path))}>{tab.name}</button>
             {'repo' in tab && tab.repo.wslDistro && <span className="wsl-tab-label" title={`Git runs in ${tab.repo.wslDistro}`}>WSL</span>}
@@ -2318,7 +2364,8 @@ function App() {
         <button type="submit" className="open-button">Push and set upstream</button>
       </form>}
     </div>}
-    {session?.tabs.map((tab) => <Activity key={tab.path} mode={tab.path === session.activePath ? 'visible' : 'hidden'}>
+    {/* Sorted so reordering tabs never moves a workspace's DOM, which would lose its scroll positions. */}
+    {session && [...session.tabs].sort((a, b) => a.path < b.path ? -1 : 1).map((tab) => <Activity key={tab.path} mode={tab.path === session.activePath ? 'visible' : 'hidden'}>
       {'repo' in tab ? <RepositoryWorkspace repo={tab.repo} syncing={syncStatus[tab.path]?.running} onRepositoryUpdate={updateRepository}
         searchMode={tab.path === session.activePath ? searchMode : null} onSearchModeChange={setSearchMode} onCloseSearch={() => setSearchMode(null)}
         onSuccess={notifySuccess}
