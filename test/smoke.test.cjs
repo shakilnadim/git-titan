@@ -6,6 +6,13 @@ const { delimiter, join, resolve } = require('node:path');
 const { test } = require('node:test');
 const { _electron } = require('playwright');
 
+async function expandFolder(scope, name, timeout) {
+  const folder = scope.getByRole('button', { name, exact: true });
+  await folder.waitFor({ timeout });
+  if (await folder.getAttribute('aria-expanded') === 'false') await folder.click();
+  await folder.and(scope.locator('[aria-expanded="true"]')).waitFor();
+}
+
 async function dragDivider(divider, x, y) {
   const box = await divider.boundingBox();
   const startX = box.x + box.width / 2;
@@ -1004,6 +1011,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await mainBranch.waitFor();
     await remoteFeature.waitFor({ state: 'hidden' });
     await references.locator('summary').filter({ hasText: 'Remote branches' }).click();
+    await expandFolder(references, 'origin');
     await remoteFeature.waitFor();
     const remoteLimit = references.getByRole('separator', { name: 'Resize remote branches' });
     const remoteList = references.locator('details').filter({ hasText: 'Remote branches' }).locator('.resizable-list-content');
@@ -1031,6 +1039,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     const originalHead = git('rev-parse', 'HEAD');
     await merge.click();
     git('switch', '-c', 'terminal/topic');
+    await expandFolder(references, 'terminal', 10_000);
     await currentBranch('terminal/topic').waitFor({ timeout: 10_000 });
     git('commit', '--allow-empty', '-m', 'Commit from terminal');
     const terminalCommit = history.getByRole('button', { name: /Commit from terminal/ });
@@ -1058,12 +1067,16 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     assert.equal(git('branch', '--show-current').trim(), 'main');
     await branchName.fill('topic/titan');
     await createBranch.click();
+    const topicFolder = references.getByRole('button', { name: 'topic', exact: true });
+    await topicFolder.waitFor();
+    assert.equal(await topicFolder.getAttribute('aria-expanded'), 'false');
+    assert.equal(await topicFolder.locator('.head-dot').count(), 1);
+    await topicFolder.click();
     await currentBranch('topic/titan').waitFor();
     assert.equal(git('branch', '--show-current').trim(), 'topic/titan');
     assert.equal(git('rev-parse', 'HEAD'), originalHead);
     const topicBranch = references.getByRole('button', { name: 'topic/titan', exact: true });
-    const topicFolder = references.getByRole('button', { name: 'topic', exact: true });
-    assert.equal(await topicFolder.getAttribute('aria-expanded'), 'true');
+    assert.equal(await topicFolder.locator('.head-dot').count(), 0);
     assert.equal(await topicBranch.locator('.truncate').innerText(), 'titan');
     await topicFolder.click();
     await topicBranch.waitFor({ state: 'hidden' });
@@ -1573,6 +1586,8 @@ test('publish, push, pull, check out and delete branches through local Git remot
     assert.equal(git(backup, 'rev-parse', 'refs/heads/main'), remoteHead);
 
     const refs = page.getByRole('complementary', { name: 'Repository references' });
+    await expandFolder(refs, 'origin');
+    await expandFolder(refs, 'backup');
     const remoteBranch = refs.getByRole('button', { name: 'origin/cleanup', exact: true });
     const confirmation = page.getByRole('dialog', { name: 'Delete remote branch?' });
     const gitError = page.getByRole('alertdialog', { name: 'Git error' });

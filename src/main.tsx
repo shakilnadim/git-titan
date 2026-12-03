@@ -242,9 +242,16 @@ function buildRefTree(refs: readonly Ref[]): RefFolder {
   return root;
 }
 
-function readCollapsedFolders(path: string) {
+function FolderIcon({ open }: { open: boolean }) {
+  return <svg className="folder-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+    {open ? <path d="M1.5 3.5h4l1.5 1.5h6.5v1.5H4.2L2 12.5h-.5zM4.2 6.5h11l-2.2 6H2z" fill="currentColor" />
+      : <path d="M1.5 3h4.2l1.5 1.5h7.3v8.5H1.5z" fill="currentColor" />}
+  </svg>;
+}
+
+function readExpandedFolders(path: string) {
   try {
-    const saved = JSON.parse(localStorage.getItem(`git-titan.collapsed-folders.${path}`) ?? '[]');
+    const saved = JSON.parse(localStorage.getItem(`git-titan.expanded-folders.${path}`) ?? '[]');
     if (Array.isArray(saved)) return new Set(saved.filter((entry): entry is string => typeof entry === 'string'));
   } catch {
     // Use the default when storage is unavailable.
@@ -252,9 +259,9 @@ function readCollapsedFolders(path: string) {
   return new Set<string>();
 }
 
-function saveCollapsedFolders(path: string, folders: ReadonlySet<string>) {
+function saveExpandedFolders(path: string, folders: ReadonlySet<string>) {
   try {
-    localStorage.setItem(`git-titan.collapsed-folders.${path}`, JSON.stringify([...folders]));
+    localStorage.setItem(`git-titan.expanded-folders.${path}`, JSON.stringify([...folders]));
   } catch {
     // Keep the setting in memory for the current session.
   }
@@ -325,7 +332,7 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
     remote: readSectionOpen(repo.path, 'remote'),
     tag: readSectionOpen(repo.path, 'tag'),
   }));
-  const [collapsedFolders, setCollapsedFolders] = useState(() => readCollapsedFolders(repo.path));
+  const [expandedFolders, setExpandedFolders] = useState(() => readExpandedFolders(repo.path));
   const dragSource = useRef<string | null>(null);
   const currentBranchButton = useRef<HTMLButtonElement>(null);
   const available = new Set(repo.commits.map(({ id }) => id));
@@ -339,10 +346,10 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
   }, [repo.branch, openSections.branch, query]);
 
   function toggleFolder(key: string) {
-    setCollapsedFolders((current) => {
+    setExpandedFolders((current) => {
       const next = new Set(current);
       if (!next.delete(key)) next.add(key);
-      saveCollapsedFolders(repo.path, next);
+      saveExpandedFolders(repo.path, next);
       return next;
     });
   }
@@ -533,12 +540,15 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
     return [
       ...folder.folders.map((child) => {
         const key = `${kind}:${child.path}`;
-        const expanded = Boolean(query) || !collapsedFolders.has(key);
+        const expanded = Boolean(query) || expandedFolders.has(key);
+        const holdsCurrent = kind === 'branch' && repo.branch.startsWith(`${child.path}/`);
         return <Fragment key={`folder:${child.path}`}>
-          <button type="button" className="reference ref-folder" aria-expanded={expanded} title={child.path}
+          <button type="button" className="reference ref-folder" aria-expanded={expanded}
+            title={holdsCurrent && !expanded ? `${child.path} · Contains the current branch` : child.path}
             style={{ paddingLeft: 13 + depth * 14 }} onClick={() => { if (!query) toggleFolder(key); }}>
-            <span className="folder-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+            <FolderIcon open={expanded} />
             <span className="truncate">{child.name}</span>
+            {holdsCurrent && !expanded && <span className="head-dot" aria-hidden="true" />}
           </button>
           {expanded && renderFolder(child, kind, depth + 1)}
         </Fragment>;
@@ -599,7 +609,11 @@ function Sidebar({ repo, selected, selectedBranch, stashes, selectedStash, actio
       const count = refs.length + Number(Boolean(currentWithoutCommits));
       const open = openSections[kind] || (kind !== 'tag' && Boolean(query));
       return <details key={kind} open={open} onToggle={(event) => {
-        if (event.currentTarget.open !== open) setSectionOpen(kind, event.currentTarget.open);
+        const element = event.currentTarget;
+        const searching = kind !== 'tag' && Boolean(query);
+        if (element.open !== openSections[kind] && !(searching && element.open)) setSectionOpen(kind, element.open);
+        // A toggle event can arrive after a search has re-rendered the section; keep the DOM in step with it.
+        if (searching && !element.open) element.open = true;
       }}>
         <summary>{label}<span>{count}</span></summary>
         <ResizableList pane={kind}>

@@ -185,7 +185,7 @@ button.reference[data-merge-target] { background: var(--selection); box-shadow: 
 .ref-icon.branch { color: #a7dcb0; }
 .ref-icon.tag { color: #e3be88; }
 .ref-folder { min-height: 36px; color: var(--muted); }
-.folder-chevron { flex: none; width: 1em; text-align: center; }
+.folder-icon { flex: none; color: #5b8a85; }
 .head-dot { margin-left: auto; flex: none; height: 6px; width: 6px; border-radius: 100%; background: var(--accent); }
 
 .history-scroll { flex: 1; overflow: hidden auto; min-height: 0; scrollbar-gutter: stable; }
