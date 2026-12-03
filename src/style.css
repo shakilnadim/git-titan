@@ -395,6 +395,7 @@ button.reference[data-merge-target] { background: var(--selection); box-shadow: 
 .patch-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; min-height: 1.62em; }
 .patch-number { min-width: 4ch; padding-inline: 5px; border-right: 1px solid var(--line); text-align: right; color: var(--muted); user-select: none; }
 .patch-text { padding-inline: 9px; }
+.patch-sign { display: inline-block; width: 1ch; margin-inline-end: 6px; user-select: none; }
 .patch-note { display: block; width: fit-content; margin: 8px 9px 0; }
 .patch .addition { color: #b3e5b7; background: #1c342a; }
 .patch .deletion { color: #f4b2b3; background: #392529; }

@@ -946,6 +946,7 @@ function Patch({ load, wholeFile, live = false, onDiscardHunk, onStageHunk, stag
       before = oldLine++;
       after = newLine++;
     }
+    const diffLine = Boolean(line) && (before !== undefined || after !== undefined);
     const currentHunk = activeHunk;
     const selected = currentHunk ? selectedHunks?.get(currentHunk.text) : undefined;
     const offset = currentHunk ? lineIndex - currentHunk.start + 1 : undefined;
@@ -967,11 +968,12 @@ function Patch({ load, wholeFile, live = false, onDiscardHunk, onStageHunk, stag
         <span className="patch-number" title={before !== undefined ? `Old line ${before}` : undefined}>{before}</span>
         <span className="patch-number" title={after !== undefined ? `New line ${after}` : undefined}>{after}</span>
         <span className="patch-text">
+          {diffLine && <span className="patch-sign" aria-hidden="true">{line[0]}</span>}
           {visibleHunks.size > 0 && (before !== undefined || after !== undefined || currentHunk) && <span className="patch-line-select">
             {lineLabel && currentHunk && offset !== undefined && <input type="checkbox" aria-label={lineLabel} checked={Boolean(checked)}
               onChange={(event) => toggleLine(currentHunk.text, offset, event.currentTarget.checked)} />}
           </span>}
-          {line}
+          {diffLine ? line.slice(1) : line}
         </span>
       </span>
     </Fragment>;
