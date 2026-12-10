@@ -5,8 +5,8 @@ import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, deleteLocalBranch, deleteRemoteBranch, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getBranchHistory, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardFile, refreshRepository, renameBranch, resetToCommit, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
-import type { BranchStart, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, ResetMode, StashAction, StashGroup, TabSession } from '../shared.js';
+import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, deleteLocalBranch, deleteRemoteBranch, discardAll, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getBranchHistory, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardAll, prepareDiscardFile, refreshRepository, renameBranch, resetToCommit, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import type { BranchStart, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardAllTarget, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, ResetMode, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
 const dist = join(__dirname, '../../dist');
@@ -424,6 +424,12 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('repo:discard-file', (event, path: string, target: DiscardFileTarget) =>
     mutate(event, path, () => discardFile(path, target)));
+  ipcMain.handle('repo:prepare-discard-all', (event, path: string, group: ChangeGroup) => {
+    requireRepository(event, path);
+    return withCommandHistory(false, () => prepareDiscardAll(path, group));
+  });
+  ipcMain.handle('repo:discard-all', (event, path: string, target: DiscardAllTarget) =>
+    mutate(event, path, () => discardAll(path, target)));
   ipcMain.handle('repo:discard-hunk', (event, path: string, target: DiscardHunkTarget) =>
     mutate(event, path, () => discardHunk(path, target)));
   ipcMain.handle('repo:stage-hunk', (event, path: string, target: DiscardHunkTarget) =>

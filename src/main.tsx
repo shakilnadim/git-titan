@@ -6,7 +6,7 @@ import { hunkHeader, parseTextHunks } from './diff-hunks';
 import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
 import { HistoryColumns, PaneDivider, PaneLayoutProvider, ResizableList } from './pane-layout';
 import { RepositorySearch, searchModeFromShortcut, type SearchMode } from './repository-search';
-import type { BranchStart, ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, CommitOperation, CommitOperationAction, ConflictDetails, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, ResetMode, SoloHistory, SoloTarget, StashAction, StashDetails, StashEntry, StashGroup, TabSession, TextDiffHunk } from './shared';
+import type { BranchStart, ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, CommitOperation, CommitOperationAction, ConflictDetails, ConflictResolution, DiscardAllTarget, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, ResetMode, SoloHistory, SoloTarget, StashAction, StashDetails, StashEntry, StashGroup, TabSession, TextDiffHunk } from './shared';
 import './style.css';
 
 const colors = ['#96d8a2', '#87b8f5', '#d4a4fa', '#efb479', '#70cecb', '#ec91a8'];
@@ -1334,7 +1334,7 @@ function StashInspector({ path, stash, selectedFile, onSelectFile, onFileMenu }:
   </aside>;
 }
 
-function LocalInspector({ path, changes, error, refreshChanges, selectedFile, onSelectFile, onFileMenu, onDiscardFile, onReplaceDiff, onRefresh, onCommit, onSuccess, onError }: {
+function LocalInspector({ path, changes, error, refreshChanges, selectedFile, onSelectFile, onFileMenu, onDiscardFile, onDiscardAll, onReplaceDiff, onRefresh, onCommit, onSuccess, onError }: {
   path: string;
   changes?: LocalChanges;
   error: string;
@@ -1343,6 +1343,7 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
   onSelectFile: SelectFile;
   onFileMenu: OpenFileMenu;
   onDiscardFile?: (group: ChangeGroup, path: string) => void;
+  onDiscardAll?: (group: ChangeGroup) => void;
   onReplaceDiff: (previous: FileSelection, next: FileSelection | undefined) => void;
   onRefresh: () => void;
   onCommit: (repo: Repository) => void;
@@ -1458,6 +1459,9 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
             <button type="button" className="staging-button" data-staging-action={stagingAction}
               disabled={Boolean(operation) || files.length === 0 || (group === 'unstaged' && hasConflicts)}
               onClick={() => changeStaging(group)}>{actionLabel} All</button>
+            <button type="button" className="staging-button danger-button" aria-label={`Discard all ${group} changes`}
+              disabled={Boolean(operation) || files.length === 0 || hasConflicts || !onDiscardAll}
+              onClick={() => onDiscardAll?.(group)}>Discard All</button>
           </span></div>
           <ResizableList pane={group}>
             {files.length === 0 && <p className="panel-note">No {group} changes.</p>}
@@ -1579,6 +1583,7 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
   const [stashBusy, setStashBusy] = useState(false);
   const [stashToRemove, setStashToRemove] = useState<StashEntry>();
   const [fileToDiscard, setFileToDiscard] = useState<DiscardFileTarget>();
+  const [allToDiscard, setAllToDiscard] = useState<DiscardAllTarget>();
   const [hunkToDiscard, setHunkToDiscard] = useState<DiscardHunkTarget>();
   const discardHunkLabel = hunkToDiscard?.lineOffsets ? 'Discard Selected Lines' : 'Discard Hunk';
   const [discardingFile, setDiscardingFile] = useState(false);
@@ -1819,6 +1824,15 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     }
   }, [repo.path, discardingFile]);
 
+  async function requestDiscardAll(group: ChangeGroup) {
+    if (discardingFile) return;
+    try {
+      setAllToDiscard(await window.titan.prepareDiscardAll(repo.path, group));
+    } catch (reason) {
+      setSidebarError(message(reason));
+    }
+  }
+
   useEffect(() => window.titan.onDiscardFile((repository, group, path) => {
     if (repository === repo.path) void requestDiscardFile(group, path);
   }), [repo.path, requestDiscardFile]);
@@ -1890,6 +1904,24 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
         (current.path === target.file.path || current.path === target.file.previousPath) &&
         (target.group === 'staged' || current.group === 'unstaged') ? undefined : current);
       showSuccess(`Discarded changes to ${target.file.path}.`);
+    } catch (reason) {
+      setSidebarError(message(reason));
+    } finally {
+      await refreshChanges(true);
+      setDiscardingFile(false);
+    }
+  }
+
+  async function discardAllLocal(target: DiscardAllTarget) {
+    setAllToDiscard(undefined);
+    setDiscardingFile(true);
+    try {
+      await window.titan.discardAll(repo.path, target);
+      const paths = new Set(target.files.flatMap(({ path, previousPath }) => previousPath ? [path, previousPath] : [path]));
+      setFile((current) => current && 'group' in current && paths.has(current.path) &&
+        (target.group === 'staged' || current.group === 'unstaged') ? undefined : current);
+      const count = target.files.length;
+      showSuccess(`Discarded ${target.group} changes to ${count} ${count === 1 ? 'file' : 'files'}.`);
     } catch (reason) {
       setSidebarError(message(reason));
     } finally {
@@ -2181,7 +2213,8 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
       <PaneDivider pane="details" />
       <div className="details-pane">
         {selected === null ? <LocalInspector key={repo.path} path={repo.path} changes={changes} error={changesError} refreshChanges={refreshChanges} selectedFile={file} onSelectFile={setFile}
-          onFileMenu={openFileMenu} onDiscardFile={discardingFile ? undefined : requestDiscardFile} onReplaceDiff={replaceDiff}
+          onFileMenu={openFileMenu} onDiscardFile={discardingFile ? undefined : requestDiscardFile}
+          onDiscardAll={discardingFile ? undefined : requestDiscardAll} onReplaceDiff={replaceDiff}
           onRefresh={clearFile} onCommit={onRepositoryUpdate} onSuccess={showSuccess} onError={setSidebarError} /> :
           stash ? <StashInspector key={stash.id} path={repo.path} stash={stash} selectedFile={file && 'stashId' in file ? file : undefined} onSelectFile={setFile} onFileMenu={openFileMenu} /> :
           commit ? <Inspector key={`${repo.path}\0${commit.id}`} repo={repo} commit={commit} pullSource={pullSources.get(commit.id)} fileIndex={file && 'commitId' in file ? file.index : undefined}
@@ -2198,6 +2231,18 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
       {fileToDiscard.file.status === '?' ? <>Permanently delete the untracked file <strong>{fileToDiscard.file.path}</strong>?</>
         : <>Discard {fileToDiscard.group === 'staged' ? 'staged and unstaged' : 'unstaged'} changes to{' '}
           <strong>{fileToDiscard.file.previousPath && `${fileToDiscard.file.previousPath} → `}{fileToDiscard.file.path}</strong>?</>}
+    </Popup>}
+    {allToDiscard && <Popup heading={`Discard all ${allToDiscard.group} changes?`} onDismiss={() => setAllToDiscard(undefined)} actions={<>
+      <button className="open-button secondary" type="button" autoFocus onClick={() => setAllToDiscard(undefined)}>Cancel</button>
+      <button className="open-button danger-button" type="button" onClick={() => void discardAllLocal(allToDiscard)}>Discard all</button>
+    </>}>
+      {allToDiscard.group === 'staged'
+        ? <>Discard staged and unstaged changes to <strong>{allToDiscard.files.length}</strong> staged {allToDiscard.files.length === 1 ? 'file' : 'files'}? Files added in the index are deleted.</>
+        : <>Discard unstaged changes to <strong>{allToDiscard.files.length}</strong> {allToDiscard.files.length === 1 ? 'file' : 'files'}? Staged changes are kept.</>}
+      {(() => {
+        const untracked = allToDiscard.files.filter(({ status }) => status === '?').length;
+        return untracked > 0 && <>{'\n'}<strong>{untracked}</strong> untracked {untracked === 1 ? 'file is' : 'files are'} permanently deleted.</>;
+      })()}
     </Popup>}
     {hunkToDiscard && <Popup heading={`${discardHunkLabel}?`} onDismiss={() => setHunkToDiscard(undefined)} actions={<>
       <button className="open-button secondary" type="button" autoFocus onClick={() => setHunkToDiscard(undefined)}>Cancel</button>

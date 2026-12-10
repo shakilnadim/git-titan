@@ -2178,6 +2178,79 @@ test('discard selected local changes from the file menu and diff', { timeout: 25
   }
 });
 
+test('discard all staged or unstaged local changes', { timeout: 25_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-discard-all-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  const write = (name, content) => writeFileSync(join(repo, name), `${content}\n`);
+  const read = (name) => readFileSync(join(repo, name), 'utf8').trim();
+  execFileSync('git', ['init', '-qb', 'main', repo]);
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'commit.gpgsign', 'false');
+  write('one.txt', 'Committed one');
+  write('two.txt', 'Committed two');
+  write('[glob].txt', 'Committed glob');
+  git('add', '.');
+  git('commit', '-qm', 'Initial');
+  write('one.txt', 'Staged one');
+  write('added.txt', 'Staged addition');
+  git('add', 'one.txt', 'added.txt');
+  write('one.txt', 'Unstaged one');
+  write('two.txt', 'Unstaged two');
+  write('[glob].txt', 'Unstaged glob');
+  write('scratch.txt', 'Untracked');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    const local = page.getByRole('complementary', { name: 'Local changes' });
+    const staged = local.getByRole('region', { name: 'Staged files', exact: true });
+    const unstaged = local.getByRole('region', { name: 'Unstaged files', exact: true });
+    const file = (group, name) => group.locator('button.file').filter({ hasText: name });
+    await file(unstaged, 'scratch.txt').waitFor();
+
+    const unstagedDialog = page.getByRole('dialog', { name: 'Discard all unstaged changes?' });
+    await unstaged.getByRole('button', { name: 'Discard all unstaged changes', exact: true }).click();
+    await unstagedDialog.getByText(/untracked file is permanently deleted/).waitFor();
+    write('two.txt', 'Edited during confirmation');
+    await unstagedDialog.getByRole('button', { name: 'Discard all', exact: true }).click();
+    const error = page.getByRole('alertdialog', { name: 'Git error' });
+    await error.getByText(/changed after you opened the confirmation/).waitFor();
+    assert.equal(read('two.txt'), 'Edited during confirmation');
+    await error.getByRole('button', { name: 'Close' }).click();
+
+    await unstaged.getByRole('button', { name: 'Discard all unstaged changes', exact: true }).click();
+    await unstagedDialog.getByRole('button', { name: 'Discard all', exact: true }).click();
+    await unstaged.getByText('No unstaged changes.').waitFor();
+    assert.equal(read('one.txt'), 'Staged one');
+    assert.equal(read('two.txt'), 'Committed two');
+    assert.equal(read('[glob].txt'), 'Committed glob');
+    assert.throws(() => read('scratch.txt'), { code: 'ENOENT' });
+    assert.equal(git('show', ':one.txt'), 'Staged one');
+
+    write('one.txt', 'Unstaged again');
+    await local.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await file(unstaged, 'one.txt').waitFor();
+    const stagedDialog = page.getByRole('dialog', { name: 'Discard all staged changes?' });
+    await staged.getByRole('button', { name: 'Discard all staged changes', exact: true }).click();
+    await stagedDialog.getByText(/Files added in the index are deleted/).waitFor();
+    await stagedDialog.getByRole('button', { name: 'Discard all', exact: true }).click();
+    await staged.getByText('No staged changes.').waitFor();
+    await unstaged.getByText('No unstaged changes.').waitFor();
+    assert.equal(read('one.txt'), 'Committed one');
+    assert.throws(() => read('added.txt'), { code: 'ENOENT' });
+    assert.equal(git('status', '--porcelain'), '');
+  } finally {
+    await app.close();
+  }
+});
+
 test('stage and unstage hunks and selected lines from the diff', { timeout: 25_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-stage-hunk-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));

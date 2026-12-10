@@ -6,7 +6,7 @@ import { scanConflictBlocks } from '../conflicts.js';
 import { invertHunk, keepSelectedHunkChanges, locateWholeFileHunks, parseTextHunks } from '../diff-hunks.js';
 import { exec, withCommandHistory } from './commands.cjs';
 import { windowsWslPath, wslCommand, wslLocation } from './wsl.cjs';
-import type { ChangedFile, ChangeGroup, Commit, CommitDetails, CommitOperation, ConflictDetails, ConflictResolution, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, ResetMode, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
+import type { ChangedFile, ChangeGroup, Commit, CommitDetails, CommitOperation, ConflictDetails, ConflictResolution, DiscardAllTarget, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, ResetMode, StashAction, StashDetails, StashEntry, StashGroup, StashUpdate } from '../shared.js';
 
 const historyLimit = 300;
 const squashSourceTrailer = 'Git-Titan-Squash-Source';
@@ -709,6 +709,72 @@ export async function discardFile(path: string, target: DiscardFileTarget) {
     await git(path, [...restore, '--staged', `--source=${source}`, '--', ...(intentToAdd ? [file.path] : paths)], options);
   } else {
     await git(path, [...restore, '--', ...paths], options);
+  }
+}
+
+const pathspecInput = (paths: string[]) => ({ input: `${paths.join('\0')}\0`, timeout: 120_000 });
+const fromPathspecs = ['--pathspec-from-file=-', '--pathspec-file-nul'];
+
+async function discardAllState(path: string, group: ChangeGroup) {
+  if (group !== 'staged' && group !== 'unstaged') throw new Error('Choose staged or unstaged changes.');
+  const changes = await getLocalChanges(path);
+  if (changes.unstaged.some((file) => file.status === 'U')) throw new Error('Resolve unmerged files before discarding all changes.');
+  const files = changes[group];
+  if (files.length === 0) throw new Error(`There are no ${group} changes to discard.`);
+  const paths = [...new Set(files.flatMap(stagingPaths))];
+  const [index, head, working] = await Promise.all([
+    git(path, ['ls-files', '--stage', '-z'], { timeout: 120_000 }),
+    git(path, ['rev-parse', '--verify', '--quiet', 'HEAD'], { onExitOne: 'empty' }),
+    Promise.all(paths.map(async (file) => {
+      const info = await lstat(join(path, file), { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (!info) return null;
+      if (!info.isFile() && !info.isSymbolicLink()) throw new Error(`${file} is a directory or submodule. Review it separately before discarding all changes.`);
+      return [info.dev, info.ino, info.mode, info.size, info.mtimeNs, info.ctimeNs].map(String);
+    })),
+  ]);
+  const selected = new Set(paths);
+  const records = index.split('\0').filter((record) => {
+    const file = record.slice(record.indexOf('\t') + 1);
+    if (paths.some((path) => file.startsWith(`${path}/`))) {
+      throw new Error('These changes also affect files inside a directory. Review those changes separately.');
+    }
+    return selected.has(file);
+  });
+  if (records.some((record) => record.startsWith('160000 '))) throw new Error('Manage changes to submodules from their repositories.');
+  const version = JSON.stringify([files, records, head, working]);
+  return { files, head: head.trim(), version };
+}
+
+export async function prepareDiscardAll(path: string, group: ChangeGroup): Promise<DiscardAllTarget> {
+  const { files, version } = await discardAllState(path, group);
+  return { group, files, version };
+}
+
+export async function discardAll(path: string, target: DiscardAllTarget) {
+  const { files, head, version } = await discardAllState(path, target?.group);
+  if (version !== target.version) throw new Error('Local changes changed after you opened the confirmation. Review them and try again.');
+  const restore = ['restore', '--no-recurse-submodules', '--worktree'];
+  const source = async () => head || (await git(path, ['hash-object', '-t', 'tree', '--stdin'], { input: '' })).trim();
+  if (target.group === 'staged') {
+    await git(path, [...restore, '--staged', `--source=${await source()}`, ...fromPathspecs], pathspecInput([...new Set(files.flatMap(stagingPaths))]));
+    return;
+  }
+  // Unstaged additions and rename destinations can have an intent-to-add index entry.
+  const intentToAdd = files.filter((file) => ['A', 'R', 'C'].includes(file.status));
+  const worktree = [
+    ...files.filter((file) => file.status !== '?' && !intentToAdd.includes(file)).flatMap(stagingPaths),
+    ...intentToAdd.flatMap((file) => file.status === 'R' && file.previousPath ? [file.previousPath] : []),
+  ];
+  if (worktree.length) await git(path, [...restore, ...fromPathspecs], pathspecInput([...new Set(worktree)]));
+  if (intentToAdd.length) {
+    await git(path, [...restore, '--staged', `--source=${await source()}`, ...fromPathspecs], pathspecInput(intentToAdd.map((file) => file.path)));
+  }
+  for (const file of files.filter((file) => file.status === '?')) {
+    const worktreeFile = await safeWorktreePath(path, file.path);
+    if (!worktreeFile) throw new Error(`Could not locate the untracked file ${file.path} inside this repository.`);
+    await unlink(worktreeFile).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
   }
 }
 
