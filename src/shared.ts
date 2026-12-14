@@ -5,6 +5,7 @@ export type Commit = {
   id: string;
   parents: string[];
   author: string;
+  email?: string;
   date: string;
   subject: string;
   squashSource?: string;
@@ -107,6 +108,10 @@ export type Titan = {
   commitOperation: (repository: string, action: CommitOperationAction) => Promise<RepositoryUpdate & { error?: string }>;
   onCreateTag: (listener: (repository: string, id: string) => void) => () => void;
   createTag: (repository: string, id: string, name: string, message?: string) => Promise<RepositoryUpdate>;
+  // Author pictures by email: a data URL, or null when there is none.
+  avatars: (repository: string, emails: string[]) => Promise<Record<string, string | null>>;
+  // A background check found a new picture for this author.
+  onAvatarChange: (listener: (email: string, image: string) => void) => () => void;
   onEditCommitMessage: (listener: (repository: string, id: string) => void) => () => void;
   editCommitMessage: (repository: string, id: string, message: string, branch: string, head: string) => Promise<RepositoryUpdate & { id?: string; error?: string }>;
   onResetToCommit: (listener: (repository: string, id: string, mode: ResetMode) => void) => () => void;

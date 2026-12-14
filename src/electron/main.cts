@@ -3,9 +3,10 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
+import { avatarFor, onAvatarChange } from './avatars.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, createTag, openOrInitRepository, deleteLocalBranch, deleteRemoteBranch, discardAll, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getBranchHistory, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardAll, prepareDiscardFile, refreshRepository, renameBranch, resetToCommit, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, createTag, openOrInitRepository, deleteLocalBranch, deleteRemoteBranch, discardAll, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getBranchHistory, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, githubSlugs, mergeBranches, openRepository, prepareDiscardAll, prepareDiscardFile, refreshRepository, renameBranch, resetToCommit, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { BranchStart, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardAllTarget, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, ResetMode, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
@@ -40,6 +41,19 @@ function requireFileHistoryEntry(event: IpcMainInvokeEvent, path: string, file: 
   const entry = fileHistories.get(path)?.get(JSON.stringify([file, start]))?.get(id);
   if (!entry) throw new Error('This commit is outside the file history.');
   return entry;
+}
+
+const repositorySlugs = new Map<string, Promise<string[]>>();
+
+// GitHub repositories behind a repository's remotes, looked up again when its remotes change.
+function slugsFor(repo: Repository) {
+  const key = `${repo.path}\0${repo.remotes.join('\0')}`;
+  let slugs = repositorySlugs.get(key);
+  if (!slugs) {
+    slugs = withCommandHistory(false, () => githubSlugs(repo)).then((found) => [...found], () => []);
+    repositorySlugs.set(key, slugs);
+  }
+  return slugs;
 }
 
 function requireRepository(event: IpcMainInvokeEvent, path: string) {
@@ -164,6 +178,9 @@ app.whenReady().then(() => {
     return net.fetch(pathToFileURL(join(dist, url.pathname.slice(1))).href);
   });
 
+  onAvatarChange((email, image) => {
+    if (window && !window.webContents.isDestroyed()) window.webContents.send('avatars:updated', email, image);
+  });
   observeCommands((entry) => {
     if (window && !window.webContents.isDestroyed()) window.webContents.send('commands:updated', entry);
   });
@@ -497,6 +514,23 @@ app.whenReady().then(() => {
       click: () => { if (!owner.isDestroyed()) owner.webContents.send('repo:branch-delete-requested', path, branch, kind); },
     });
     Menu.buildFromTemplate(items).popup({ window: owner });
+  });
+
+  ipcMain.handle('repo:avatars', async (event, path: string, emails: unknown) => {
+    const repo = requireRepository(event, path);
+    if (!Array.isArray(emails) || emails.length > 200 || !emails.every((email) => typeof email === 'string' && email.length <= 320)) {
+      throw new Error('Invalid author list.');
+    }
+    const slugs = await slugsFor(repo);
+    const unique = [...new Set(emails as string[])];
+    const images: Record<string, string | null> = {};
+    // A few at a time, so a long history does not flood GitHub.
+    for (let index = 0; index < unique.length; index += 4) {
+      const batch = unique.slice(index, index + 4);
+      const found = await Promise.all(batch.map((email) => avatarFor(email, slugs).catch(() => null)));
+      batch.forEach((email, position) => { images[email] = found[position]; });
+    }
+    return images;
   });
 
   ipcMain.handle('repo:create-tag', (event, path: string, id: string, name: unknown, tagMessage: unknown) => mutate(event, path, async () => {

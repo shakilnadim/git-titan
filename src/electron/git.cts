@@ -12,7 +12,7 @@ const historyLimit = 300;
 const squashSourceTrailer = 'Git-Titan-Squash-Source';
 const squashSourceIdTrailer = 'Git-Titan-Squash-Source-Commit';
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const commitFormat = `--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%(trailers:key=${squashSourceTrailer},valueonly,separator=%x1f)%x00%(trailers:key=${squashSourceIdTrailer},valueonly,separator=%x1f)`;
+const commitFormat = `--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%s%x00%(trailers:key=${squashSourceTrailer},valueonly,separator=%x1f)%x00%(trailers:key=${squashSourceIdTrailer},valueonly,separator=%x1f)`;
 const logOptions = ['--no-show-signature', '--no-notes', '--no-decorate', '--encoding=UTF-8', '-z', commitFormat];
 
 async function git(folder: string, args: string[], options: {
@@ -113,12 +113,12 @@ async function repositoryState(path: string) {
 function parseCommits(history: string) {
   const fields = history.split('\0');
   const commits: Commit[] = [];
-  for (let index = 0; index + 6 < fields.length; index += 7) {
-    const [id, parents, author, date, subject, trailer, sourceId] = fields.slice(index, index + 7);
+  for (let index = 0; index + 7 < fields.length; index += 8) {
+    const [id, parents, author, email, date, subject, trailer, sourceId] = fields.slice(index, index + 8);
     const parentIds = parents ? parents.split(' ') : [];
     const source = trailer.trim();
     const squashSource = parentIds.length === 1 && /^[^\s\x00-\x1f\x7f]+$/.test(source) ? source : undefined;
-    commits.push({ id, parents: parentIds, author, date, subject, squashSource,
+    commits.push({ id, parents: parentIds, author, email, date, subject, squashSource,
       squashSourceId: squashSource && objectId.test(sourceId.trim()) ? sourceId.trim() : undefined });
   }
   return commits;
@@ -178,21 +178,21 @@ export async function getFileHistory(repo: Repository, file: string, start = rep
   if (!start) return [];
   const output = await git(repo.path, [
     'log', '--follow', '--diff-merges=first-parent', '--name-status', '--no-show-signature', '--no-notes', '--no-decorate', '--encoding=UTF-8',
-    '-z', '--format=%x00%H%x00%P%x00%an%x00%aI%x00%s', start, '--', relativePath,
+    '-z', '--format=%x00%H%x00%P%x00%an%x00%ae%x00%aI%x00%s', start, '--', relativePath,
   ]);
   const fields = output.split('\0');
   const entries: FileHistoryEntry[] = [];
-  for (let index = 0; index + 7 < fields.length;) {
-    const [marker, id, parents, author, date, subject, rawStatus, firstPath] = fields.slice(index, index + 8);
+  for (let index = 0; index + 8 < fields.length;) {
+    const [marker, id, parents, author, email, date, subject, rawStatus, firstPath] = fields.slice(index, index + 9);
     const status = rawStatus.trim()[0];
     const renamed = status === 'R' || status === 'C';
-    const path = renamed ? fields[index + 8] : firstPath;
+    const path = renamed ? fields[index + 9] : firstPath;
     if (marker !== '' || !objectId.test(id) || !status || !path) throw new Error('Could not read the file history.');
     entries.push({
-      commit: { id, parents: parents ? parents.split(' ') : [], author, date, subject },
+      commit: { id, parents: parents ? parents.split(' ') : [], author, email, date, subject },
       file: { status, path, previousPath: renamed ? firstPath : undefined },
     });
-    index += renamed ? 9 : 8;
+    index += renamed ? 10 : 9;
   }
   return entries;
 }
@@ -246,13 +246,19 @@ async function githubRemoteSlug(folder: string, remoteUrl: string) {
   }
 }
 
-export async function getPullRequestSources(repo: Repository): Promise<PullRequestSource[]> {
+// The owner/name of each GitHub repository the remotes point to.
+export async function githubSlugs(repo: Pick<Repository, 'path' | 'remotes'>) {
   const slugs = new Set<string>();
   for (const remote of repo.remotes) {
     const url = (await git(repo.path, ['remote', 'get-url', '--', remote])).trim();
     const slug = await githubRemoteSlug(repo.path, url);
     if (slug) slugs.add(slug);
   }
+  return slugs;
+}
+
+export async function getPullRequestSources(repo: Repository): Promise<PullRequestSource[]> {
+  const slugs = await githubSlugs(repo);
   if (!slugs.size) throw new Error('Configure a GitHub remote to load pull request sources.');
   const candidates = new Set(repo.commits.filter(({ parents }) => parents.length === 1).map(({ id }) => id));
   const matches = new Map<string, PullRequestSource[]>();

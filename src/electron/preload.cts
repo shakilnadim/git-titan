@@ -32,6 +32,12 @@ const titan: Titan = {
     ipcRenderer.on('repo:create-tag-requested', handle);
     return () => { ipcRenderer.off('repo:create-tag-requested', handle); };
   },
+  avatars: (path, emails) => ipcRenderer.invoke('repo:avatars', path, emails),
+  onAvatarChange: (listener) => {
+    const receive = (_event: Electron.IpcRendererEvent, email: string, image: string) => listener(email, image);
+    ipcRenderer.on('avatars:updated', receive);
+    return () => ipcRenderer.removeListener('avatars:updated', receive);
+  },
   createTag: (path, id, name, message) => ipcRenderer.invoke('repo:create-tag', path, id, name, message),
   onEditCommitMessage: (listener) => {
     const handle = (_event: unknown, path: string, id: string) => listener(path, id);

@@ -1,5 +1,6 @@
 import { Activity, Fragment, useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type DragEvent as ReactDragEvent, type MouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, type SetStateAction } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Avatar } from './avatar';
 import { CommandHistory } from './command-history';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
 import { ErrorMessage } from './error-message';
@@ -894,7 +895,8 @@ function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineSt
                 sourceId && `Source commit ${sourceId.slice(0, 7)}`].filter(Boolean).join(' · ')}>{source}</span>}
               <span className="truncate" data-history-value="">{commit.subject || '(no subject)'}</span>
             </span></span>
-            <span className="history-cell row-meta"><span data-history-value="">{commit.author}</span></span>
+            <span className="history-cell row-meta"><span className="author-cell" data-history-value={commit.author}>
+              <Avatar repository={repo.path} name={commit.author} email={commit.email} />{commit.author}</span></span>
             <time className="history-cell row-meta" dateTime={commit.date}><span data-history-value="">{shortDate.format(new Date(commit.date))}</span></time>
             <code className="history-cell row-meta"><span data-history-value={commit.id}>{commit.id.slice(0, 7)}</span></code>
           </button>;
@@ -1523,7 +1525,9 @@ function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, onFileMe
     </div>
     <div className="commit-info">
       <h2>{commit.subject || '(no subject)'}</h2>
-      <p>{commit.author} <span>·</span> <time dateTime={commit.date}>{longDate.format(new Date(commit.date))}</time></p>
+      <p className="commit-author"><Avatar repository={repo.path} name={commit.author} email={commit.email} large />
+        <span title={commit.email ? `${commit.author} <${commit.email}>` : commit.author}>{commit.author}</span>
+        <span>·</span> <time dateTime={commit.date}>{longDate.format(new Date(commit.date))}</time></p>
       {commit.squashSource ? <p>Squashed from <strong>{commit.squashSource}</strong></p>
         : pullSource && <p>PR #{pullSource.number} from <strong>{pullSource.branch}</strong></p>}
       {details?.message.includes('\n') && <div className="commit-body">{details.message.slice(details.message.indexOf('\n') + 1).trimStart()}</div>}
