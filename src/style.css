@@ -255,6 +255,7 @@ button.reference:hover:not(:disabled) .ref-icon { transform: scale(1.12); filter
 .local-node { width: 10px; height: 10px; margin-left: 3px; border: 1.5px dashed currentColor; border-radius: 50%; }
 .stash-row { color: #e0e7ec; font-weight: 400; }
 .stash-selector { flex: none; color: var(--muted); font-size: 11px; }
+.stash-row .section-icon { flex: none; margin: 0; }
 .history-columns {
   --column-gap: 8px;
   --history-padding: 9px;

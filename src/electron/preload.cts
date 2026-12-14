@@ -27,6 +27,12 @@ const titan: Titan = {
     return () => { ipcRenderer.off('repo:commit-operation-requested', handle); };
   },
   commitOperation: (path, action) => ipcRenderer.invoke('repo:commit-operation', path, action),
+  onCreateTag: (listener) => {
+    const handle = (_event: unknown, path: string, id: string) => listener(path, id);
+    ipcRenderer.on('repo:create-tag-requested', handle);
+    return () => { ipcRenderer.off('repo:create-tag-requested', handle); };
+  },
+  createTag: (path, id, name, message) => ipcRenderer.invoke('repo:create-tag', path, id, name, message),
   onEditCommitMessage: (listener) => {
     const handle = (_event: unknown, path: string, id: string) => listener(path, id);
     ipcRenderer.on('repo:edit-commit-message-requested', handle);

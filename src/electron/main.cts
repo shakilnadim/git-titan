@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, deleteLocalBranch, deleteRemoteBranch, discardAll, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getBranchHistory, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardAll, prepareDiscardFile, refreshRepository, renameBranch, resetToCommit, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, createTag, deleteLocalBranch, deleteRemoteBranch, discardAll, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getBranchHistory, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardAll, prepareDiscardFile, refreshRepository, renameBranch, resetToCommit, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { BranchStart, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardAllTarget, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, ResetMode, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
@@ -262,6 +262,9 @@ app.whenReady().then(() => {
       { id: 'create-branch-from-commit', label: 'Create branch here…', click: () => {
         if (!owner.isDestroyed()) owner.webContents.send('repo:create-branch-requested', path, { kind: 'commit', name: commit.id });
       } },
+      { id: 'create-tag', label: 'Create tag here…', click: () => {
+        if (!owner.isDestroyed()) owner.webContents.send('repo:create-tag-requested', path, commit.id);
+      } },
       { id: 'edit-commit-message', label: 'Edit commit message…', enabled: editable, click: () => {
         if (!owner.isDestroyed()) owner.webContents.send('repo:edit-commit-message-requested', path, commit.id);
       } },
@@ -491,6 +494,13 @@ app.whenReady().then(() => {
     });
     Menu.buildFromTemplate(items).popup({ window: owner });
   });
+
+  ipcMain.handle('repo:create-tag', (event, path: string, id: string, name: unknown, tagMessage: unknown) => mutate(event, path, async () => {
+    const commit = requireCommit(event, path, id);
+    if (typeof name !== 'string' || (tagMessage !== undefined && typeof tagMessage !== 'string')) throw new Error('Enter a valid tag name.');
+    await createTag(path, name.trim(), commit.id, tagMessage);
+    return reloadRepository(path);
+  }));
 
   ipcMain.handle('repo:rename-branch', (event, path: string, branch: string, newName: string) => mutate(event, path, async () => {
     if (!hasBranch(requireRepository(event, path), branch, 'branch')) throw new Error('This branch is no longer in the repository list.');

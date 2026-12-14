@@ -104,6 +104,8 @@ export type Titan = {
   commitMenu: (repository: string, id: string) => Promise<void>;
   onCommitOperation: (listener: (repository: string, id: string, operation: CommitOperation) => void) => () => void;
   commitOperation: (repository: string, action: CommitOperationAction) => Promise<RepositoryUpdate & { error?: string }>;
+  onCreateTag: (listener: (repository: string, id: string) => void) => () => void;
+  createTag: (repository: string, id: string, name: string, message?: string) => Promise<RepositoryUpdate>;
   onEditCommitMessage: (listener: (repository: string, id: string) => void) => () => void;
   editCommitMessage: (repository: string, id: string, message: string, branch: string, head: string) => Promise<RepositoryUpdate & { id?: string; error?: string }>;
   onResetToCommit: (listener: (repository: string, id: string, mode: ResetMode) => void) => () => void;

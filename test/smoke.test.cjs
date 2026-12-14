@@ -605,6 +605,33 @@ test('revert and cherry-pick commits from the desktop app', { timeout: 45_000 },
     await sidebar.getByRole('button', { name: 'from-base', exact: true }).waitFor();
     assert.equal(git('branch', '--show-current'), 'from-base');
     assert.equal(git('rev-parse', 'HEAD'), base);
+
+    const createTag = async (name, tagMessage) => {
+      await app.evaluate(({ Menu }) => {
+        const popup = Menu.prototype.popup;
+        Menu.prototype.popup = function () {
+          Menu.prototype.popup = popup;
+          this.getMenuItemById('create-tag').click();
+        };
+      });
+      await row(base).click({ button: 'right' });
+      const dialog = page.getByRole('dialog', { name: 'Create tag' });
+      await dialog.getByRole('textbox', { name: 'Tag name' }).fill(name);
+      if (tagMessage) await dialog.getByRole('textbox', { name: 'Message (optional)' }).fill(tagMessage);
+      await dialog.getByRole('button', { name: 'Create tag' }).click();
+    };
+    await createTag('v1.0.0');
+    await sidebar.getByRole('button', { name: 'v1.0.0', exact: true }).waitFor();
+    assert.equal(git('rev-parse', 'v1.0.0'), base);
+    assert.equal(git('cat-file', '-t', 'v1.0.0'), 'commit');
+    await createTag('v1.0.0-notes', 'Release notes');
+    await sidebar.getByRole('button', { name: 'v1.0.0-notes', exact: true }).waitFor();
+    assert.equal(git('cat-file', '-t', 'v1.0.0-notes'), 'tag');
+    assert.equal(git('rev-parse', 'v1.0.0-notes^{commit}'), base);
+    await createTag('v1.0.0');
+    const tagError = page.getByRole('alertdialog', { name: 'Git error' });
+    await tagError.getByText('A tag named "v1.0.0" already exists.').waitFor();
+    await tagError.getByRole('button', { name: 'Close' }).click();
   } finally {
     await app.close();
   }

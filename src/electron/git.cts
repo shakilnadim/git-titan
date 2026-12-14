@@ -875,6 +875,22 @@ export async function renameBranch(path: string, branch: string, newName: string
   await git(path, ['branch', '--move', '--', branch, newName], { timeout: 120_000 });
 }
 
+export async function createTag(path: string, name: string, id: string, message?: string) {
+  if (typeof name !== 'string' || !name.trim() || name.includes('\0') || !objectId.test(id)) throw new Error('Enter a valid tag name.');
+  if (message !== undefined && (typeof message !== 'string' || message.includes('\0'))) throw new Error('Enter a valid tag message.');
+  try {
+    await git(path, ['check-ref-format', `refs/tags/${name}`]);
+  } catch {
+    throw new Error(`"${name}" is not a valid tag name.`);
+  }
+  if (await git(path, ['rev-parse', '--verify', '--quiet', `refs/tags/${name}`], { onExitOne: 'empty' })) {
+    throw new Error(`A tag named "${name}" already exists.`);
+  }
+  // A message makes an annotated tag; without one the tag is lightweight.
+  await git(path, ['tag', ...(message?.trim() ? ['--annotate', '--file=-'] : []), '--', name, id],
+    message?.trim() ? { input: message } : {});
+}
+
 export async function deleteLocalBranch(path: string, branch: string, expectedId: string, force: boolean) {
   const tip = await git(path, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { onExitOne: 'empty' });
   if (!tip || tip.trim() !== expectedId) throw new Error('The local branch changed. Reopen the repository before trying again.');

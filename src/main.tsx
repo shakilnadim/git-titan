@@ -863,7 +863,7 @@ function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineSt
               className="graph-work-row stash-row columns" aria-pressed={sameStash(selectedStash, entry)}
               onClick={() => onSelectStash(entry)} onContextMenu={(event) => onStashMenu(event, entry)}>
               <span className="history-cell"><GraphCell row={graph.rows[index]} width={graph.width} stash highlight={graphHighlight(graph.rows[index], graphHover)} describe={describeLane} onHover={setGraphHover} /></span>
-              <span className="history-cell"><span className="commit-summary"><code className="stash-selector" data-history-value="">{entry.selector}</code><span className="truncate" data-history-value="">{entry.summary}</span></span></span>
+              <span className="history-cell"><span className="commit-summary"><SectionIcon kind="stash" /><code className="stash-selector" data-history-value="">{entry.selector}</code><span className="truncate" data-history-value="">{entry.summary}</span></span></span>
               <span />
               <time className="history-cell row-meta" dateTime={entry.date}><span data-history-value="">{shortDate.format(new Date(entry.date))}</span></time>
               <code className="history-cell row-meta"><span data-history-value={entry.id}>{entry.id.slice(0, 7)}</span></code>
@@ -1811,6 +1811,30 @@ function EditMessageDialog({ heading, label, initial, multiline, note, onSave, o
   </Popup>;
 }
 
+function CreateTagDialog({ commit, onCreate, onDismiss }: {
+  commit: Commit; onCreate: (name: string, message?: string) => void; onDismiss: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [tagMessage, setTagMessage] = useState('');
+  const form = useId();
+  return <Popup heading="Create tag" onDismiss={onDismiss} actions={<>
+    <button className="open-button secondary" type="button" onClick={onDismiss}>Cancel</button>
+    <button className="open-button" type="submit" form={form} disabled={!name.trim()}>Create tag</button>
+  </>}>
+    <form id={form} className="message-edit" onSubmit={(event) => {
+      event.preventDefault();
+      if (name.trim()) onCreate(name.trim(), tagMessage.trim() ? tagMessage : undefined);
+    }}>
+      <p className="panel-note">On <strong>{commit.subject || '(no subject)'}</strong> (<code>{commit.id.slice(0, 7)}</code>)</p>
+      <label>Tag name<input type="text" value={name} autoFocus spellCheck={false} placeholder="v1.0.0"
+        onChange={(event) => setName(event.target.value)} /></label>
+      <label>Message (optional)<textarea value={tagMessage} rows={4} onChange={(event) => setTagMessage(event.target.value)}
+        onKeyDown={(event) => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) event.currentTarget.form?.requestSubmit(); }} /></label>
+      <p className="panel-note">{tagMessage.trim() ? 'Creates an annotated tag with this message.' : 'Without a message, creates a lightweight tag.'}</p>
+    </form>
+  </Popup>;
+}
+
 function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, onCloseSearch, onPull, onPush, onRepositoryUpdate, onSuccess }: {
   repo: Repository;
   syncing?: RemoteAction;
@@ -1846,6 +1870,7 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
   const [pendingAbort, setPendingAbort] = useState<PendingAbort>();
   const [commitToApply, setCommitToApply] = useState<{ commit: Commit; operation: CommitOperation; branch: string; head: string }>();
   const [commitToAbort, setCommitToAbort] = useState<PendingCommitOperation>();
+  const [commitToTag, setCommitToTag] = useState<Commit>();
   const [commitToEdit, setCommitToEdit] = useState<{ commit: Commit; message: string; branch: string; head: string }>();
   const [commitToReset, setCommitToReset] = useState<{ commit: Commit; branch: string; head: string; mode: ResetMode }>();
   const [stashToRename, setStashToRename] = useState<StashEntry>();
@@ -1995,6 +2020,12 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     const entry = stashes?.find((stash) => stash.id === id && stash.selector === selector);
     if (entry) setStashToRename(entry);
   }), [repo.path, stashBusy, stashes, syncing]);
+
+  useEffect(() => window.titan.onCreateTag((path, id) => {
+    if (path !== repo.path || applyingCommit || syncing) return;
+    const target = findCommit(id);
+    if (target) setCommitToTag(target);
+  }), [repo, searchCommit, soloView, applyingCommit, syncing]);
 
   useEffect(() => {
     let active = true;
@@ -2311,6 +2342,22 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     }
   }
 
+  async function createTag(target: Commit, name: string, tagMessage?: string) {
+    setCommitToTag(undefined);
+    setApplyingCommit(true);
+    try {
+      const result = await window.titan.createTag(repo.path, target.id, name, tagMessage);
+      if ('repo' in result) {
+        onRepositoryUpdate(result.repo);
+        showSuccess(`Created tag ${name}.`);
+      } else setSidebarError(`Created tag ${name}.\nCould not refresh the commit history.\n${result.refreshError}`);
+    } catch (reason) {
+      setSidebarError(message(reason));
+    } finally {
+      setApplyingCommit(false);
+    }
+  }
+
   async function saveCommitMessage(target: NonNullable<typeof commitToEdit>, text: string) {
     setCommitToEdit(undefined);
     setApplyingCommit(true);
@@ -2519,6 +2566,8 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     </>}>Conflict resolutions and edits made during this merge can be lost.</Popup>}
     {commitToApply && <CommitOperationDialog {...commitToApply}
       onDismiss={() => setCommitToApply(undefined)} onConfirm={(action) => void runCommitOperation(action)} />}
+    {commitToTag && <CreateTagDialog commit={commitToTag} onDismiss={() => setCommitToTag(undefined)}
+      onCreate={(name, tagMessage) => void createTag(commitToTag, name, tagMessage)} />}
     {commitToEdit && <EditMessageDialog heading="Edit commit message" label="Commit message" multiline initial={commitToEdit.message}
       note={commitToEdit.commit.id === commitToEdit.head ? undefined
         : 'The commits after this one are rewritten too. If they were pushed, the branch needs a force push.'}
