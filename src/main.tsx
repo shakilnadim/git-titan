@@ -2715,7 +2715,11 @@ function App() {
   async function open(kind: 'local' | 'wsl') {
     setOpening(kind);
     try {
-      await update(() => window.titan.open(kind === 'wsl'));
+      await update(async () => {
+        const next = await window.titan.open(kind === 'wsl');
+        if (next?.initialized) notifySuccess(next.initialized, 'Initialized a new Git repository in this folder.');
+        return next;
+      });
     } finally {
       setOpening(undefined);
     }

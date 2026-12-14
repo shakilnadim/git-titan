@@ -79,7 +79,8 @@ async function remoteSettings(path: string, branch: string): Promise<Pick<Reposi
 }
 
 async function repositoryRoot(folder: string) {
-  const root = (await git(folder, ['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
+  // English messages, so openOrInitRepository can tell a folder outside any repository from other failures.
+  const root = (await git(folder, ['rev-parse', '--show-toplevel'], { locale: 'C' })).replace(/\r?\n$/, '');
   const wsl = wslLocation(folder);
   return wsl ? windowsWslPath(wsl.distro, root) : root;
 }
@@ -199,6 +200,18 @@ export async function getFileHistory(repo: Repository, file: string, start = rep
 export async function openRepository(folder: string): Promise<Repository> {
   const path = await repositoryRoot(folder);
   return loadHistory(path, await repositoryState(path));
+}
+
+// Opens the repository holding folder. A folder outside any repository becomes a new, empty one.
+export async function openOrInitRepository(folder: string): Promise<{ repo: Repository; initialized: boolean }> {
+  try {
+    return { repo: await openRepository(folder), initialized: false };
+  } catch (reason) {
+    // Only a folder with no repository above it; a broken .git file reports "not a git repository: <path>".
+    if (!(reason instanceof Error && /not a git repository \(or any (?:of the )?parent/i.test(reason.message))) throw reason;
+  }
+  await git(folder, ['init', '--quiet'], { locale: 'C' });
+  return { repo: await openRepository(folder), initialized: true };
 }
 
 export async function refreshRepository(repo: Repository): Promise<Repository | undefined> {

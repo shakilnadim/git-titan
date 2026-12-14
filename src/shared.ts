@@ -95,7 +95,8 @@ export type Titan = {
   commandOutput: (repository: string | null, id: number) => Promise<CommandOutput | undefined>;
   onCommand: (listener: (entry: CommandEntry) => void) => () => void;
   session: () => Promise<TabSession>;
-  open: (wsl?: boolean) => Promise<TabSession | null>;
+  // initialized names the folder when opening it created a new repository.
+  open: (wsl?: boolean) => Promise<(TabSession & { initialized?: string }) | null>;
   activate: (path: string) => Promise<TabSession>;
   close: (path: string) => Promise<TabSession>;
   moveTab: (path: string, index: number) => Promise<TabSession>;

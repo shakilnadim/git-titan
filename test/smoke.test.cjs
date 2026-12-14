@@ -240,6 +240,26 @@ test('search the active repository by SHA, message and file history', { timeout:
   }
 });
 
+test('initialize a folder that is not a repository when it is opened', { timeout: 30_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-init-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const folder = join(fixture, 'plain folder');
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'notes.txt'), 'Notes\n');
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, folder);
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    await page.getByText('Initialized a new Git repository in this folder.', { exact: true }).waitFor();
+    await page.getByRole('complementary', { name: 'Local changes' }).getByText('notes.txt', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('alert').count(), 0);
+    assert.equal(realpathSync(execFileSync('git', ['-C', folder, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()), realpathSync(folder));
+  } finally {
+    await app.close();
+  }
+});
+
 test('show action commands in each repository tab’s footer history', { timeout: 30_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-commands-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
@@ -248,6 +268,8 @@ test('show action commands in each repository tab’s footer history', { timeout
   const otherRepo = join(fixture, 'other repo');
   const otherFolder = join(otherRepo, 'nested folder');
   mkdirSync(invalid);
+  // A .git file pointing nowhere is an error, not a folder to initialize.
+  writeFileSync(join(invalid, '.git'), `gitdir: ${join(fixture, 'missing')}\n`);
   mkdirSync(repo);
   mkdirSync(otherFolder, { recursive: true });
   execFileSync('git', ['-C', repo, 'init', '-qb', 'main']);
@@ -961,7 +983,10 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
       return app.evaluate(() => globalThis.branchMenuResult);
     }
 
-    await openFolder(fixture);
+    const broken = join(fixture, 'broken');
+    mkdirSync(broken);
+    writeFileSync(join(broken, '.git'), `gitdir: ${join(fixture, 'missing')}\n`);
+    await openFolder(broken);
     await page.getByRole('alert').filter({ hasText: 'not a git repository' }).waitFor();
     await openFolder(repo);
     const history = page.getByRole('region', { name: 'Commit history' });

@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, createTag, deleteLocalBranch, deleteRemoteBranch, discardAll, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getBranchHistory, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardAll, prepareDiscardFile, refreshRepository, renameBranch, resetToCommit, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, createTag, openOrInitRepository, deleteLocalBranch, deleteRemoteBranch, discardAll, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getBranchHistory, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, mergeBranches, openRepository, prepareDiscardAll, prepareDiscardFile, refreshRepository, renameBranch, resetToCommit, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
 import type { BranchStart, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardAllTarget, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, ResetMode, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
@@ -191,6 +191,7 @@ app.whenReady().then(() => {
   ipcMain.handle('repo:open', async (event, wsl = false) => {
     const owner = requireWindow(event);
     if (typeof wsl !== 'boolean' || (wsl && process.platform !== 'win32')) throw new Error('WSL projects are available on Windows.');
+    let initialized = false;
     const opened = await recordRepositoryOpen(async () => {
       const defaultPath = wsl ? await defaultWslFolder() : undefined;
       if (owner.isDestroyed()) return null;
@@ -198,7 +199,9 @@ app.whenReady().then(() => {
         title: wsl ? 'Open WSL repository' : 'Open Git repository', defaultPath, properties: ['openDirectory'],
       });
       if (result.canceled || !result.filePaths[0]) return null;
-      return openRepository(result.filePaths[0]);
+      const { repo, initialized: created } = await openOrInitRepository(result.filePaths[0]);
+      initialized = created;
+      return repo;
     });
     if (!opened || window !== owner) return null;
     const tab = { path: opened.path, name: opened.name, repo: opened };
@@ -206,7 +209,8 @@ app.whenReady().then(() => {
       ? session.tabs.map((entry) => entry.path === opened.path ? tab : entry)
       : [...session.tabs, tab];
     cachedDetails = undefined;
-    return saveSession({ tabs, activePath: opened.path });
+    const next = saveSession({ tabs, activePath: opened.path });
+    return initialized ? { ...next, initialized: opened.path } : next;
   });
 
   ipcMain.handle('repo:activate', (event, path: string) => {
