@@ -122,7 +122,7 @@ export type Titan = {
   fileHistory: (repository: string, file: string, start?: string) => Promise<FileHistoryEntry[]>;
   fileHistoryDiff: (repository: string, file: string, commitId: string, wholeFile?: boolean, start?: string) => Promise<FileDiff>;
   fileHistoryCommitMenu: (repository: string, file: string, commitId: string, start?: string) => Promise<void>;
-  fileMenu: (repository: string, file: string, start?: string, local?: { group: ChangeGroup; path: string }) => Promise<void>;
+  fileMenu: (repository: string, file: string, start?: string, local?: { group: ChangeGroup; path: string }, current?: string) => Promise<void>;
   onFileHistory: (listener: (repository: string, file: string, start?: string) => void) => () => void;
   onDiscardFile: (listener: (repository: string, group: ChangeGroup, file: string) => void) => () => void;
   prepareDiscardFile: (repository: string, group: ChangeGroup, file: string) => Promise<DiscardFileTarget>;

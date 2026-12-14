@@ -246,6 +246,8 @@ test('initialize a folder that is not a repository when it is opened', { timeout
   const folder = join(fixture, 'plain folder');
   mkdirSync(folder);
   writeFileSync(join(folder, 'notes.txt'), 'Notes\n');
+  mkdirSync(join(folder, 'docs', 'guide'), { recursive: true });
+  writeFileSync(join(folder, 'docs', 'guide', 'intro.md'), 'Intro\n');
   const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
   try {
     const page = await app.firstWindow();
@@ -255,6 +257,25 @@ test('initialize a folder that is not a repository when it is opened', { timeout
     await page.getByRole('complementary', { name: 'Local changes' }).getByText('notes.txt', { exact: true }).waitFor();
     assert.equal(await page.getByRole('alert').count(), 0);
     assert.equal(realpathSync(execFileSync('git', ['-C', folder, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()), realpathSync(folder));
+
+    // The file menu copies the path relative to the repository, or just the name.
+    const copied = async (id) => {
+      await app.evaluate(({ Menu, clipboard }, id) => {
+        const popup = Menu.prototype.popup;
+        globalThis.copiedFromMenu = new Promise((resolve) => {
+          Menu.prototype.popup = function () {
+            Menu.prototype.popup = popup;
+            const writeText = clipboard.writeText;
+            clipboard.writeText = resolve;
+            try { this.getMenuItemById(id).click(); } finally { clipboard.writeText = writeText; }
+          };
+        });
+      }, id);
+      await page.getByRole('complementary', { name: 'Local changes' }).locator('button.file').filter({ hasText: 'intro.md' }).click({ button: 'right' });
+      return app.evaluate(() => globalThis.copiedFromMenu);
+    };
+    assert.equal(await copied('copy-file-path'), 'docs/guide/intro.md');
+    assert.equal(await copied('copy-file-name'), 'intro.md');
   } finally {
     await app.close();
   }
@@ -2114,6 +2135,24 @@ test('discard selected local changes from the file menu and diff', { timeout: 25
     const confirm = confirmation.getByRole('button', { name: 'Discard changes', exact: true });
     const diff = page.getByRole('region', { name: 'Diff viewer' });
     const discardFromDiff = diff.getByRole('button', { name: 'Discard changes…', exact: true });
+
+    async function copyFromMenu(row, id) {
+      await app.evaluate(({ Menu, clipboard }, id) => {
+        const popup = Menu.prototype.popup;
+        globalThis.copiedFromMenu = new Promise((resolve) => {
+          Menu.prototype.popup = function () {
+            Menu.prototype.popup = popup;
+            const writeText = clipboard.writeText;
+            clipboard.writeText = resolve;
+            try { this.getMenuItemById(id).click(); } finally { clipboard.writeText = writeText; }
+          };
+        });
+      }, id);
+      await row.click({ button: 'right' });
+      return app.evaluate(() => globalThis.copiedFromMenu);
+    }
+    assert.equal(await copyFromMenu(file(unstaged, 'tracked.txt'), 'copy-file-path'), 'tracked.txt');
+    assert.equal(await copyFromMenu(file(unstaged, 'tracked.txt'), 'copy-file-name'), 'tracked.txt');
 
     await app.evaluate(({ Menu }) => {
       const popup = Menu.prototype.popup;

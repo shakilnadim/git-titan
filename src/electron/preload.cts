@@ -57,7 +57,7 @@ const titan: Titan = {
   fileHistory: (path, file, start) => ipcRenderer.invoke('search:file-history', path, file, start),
   fileHistoryDiff: (path, file, id, wholeFile, start) => ipcRenderer.invoke('search:file-history-diff', path, file, id, wholeFile, start),
   fileHistoryCommitMenu: (path, file, id, start) => ipcRenderer.invoke('search:file-history-commit-menu', path, file, id, start),
-  fileMenu: (path, file, start, local) => ipcRenderer.invoke('repo:file-menu', path, file, start, local),
+  fileMenu: (path, file, start, local, current) => ipcRenderer.invoke('repo:file-menu', path, file, start, local, current),
   onFileHistory: (listener) => {
     const receive = (_event: Electron.IpcRendererEvent, path: string, file: string, start?: string) => listener(path, file, start);
     ipcRenderer.on('repo:file-history-requested', receive);

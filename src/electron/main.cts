@@ -386,16 +386,23 @@ app.whenReady().then(() => {
       id: 'copy-commit-sha', label: 'Copy commit SHA', click: () => clipboard.writeText(commit.id),
     }]).popup({ window: owner });
   });
-  ipcMain.handle('repo:file-menu', (event, path: string, file: unknown, start?: string, local?: { group: ChangeGroup; path: string }) => {
+  ipcMain.handle('repo:file-menu', (event, path: string, file: unknown, start?: string, local?: { group: ChangeGroup; path: string }, current?: unknown) => {
     const owner = requireWindow(event);
     requireRepository(event, path);
     if (typeof file !== 'string' || !file || file.includes('\0')) throw new Error('Choose a file to view its history.');
     if (start !== undefined) requireCommit(event, path, start);
+    // The path the file has now, relative to the repository, for copying.
+    const shown = typeof current === 'string' && current && !current.includes('\0') ? current
+      : local && typeof local.path === 'string' && local.path ? local.path : file;
     const items: MenuItemConstructorOptions[] = [{ id: 'file-history', label: 'File history', click: () => {
       if (!owner.isDestroyed()) owner.webContents.send('repo:file-history-requested', path, file, start);
-    } }];
+    } }, { type: 'separator' }, {
+      id: 'copy-file-path', label: 'Copy file path', click: () => clipboard.writeText(shown),
+    }, {
+      id: 'copy-file-name', label: 'Copy file name', click: () => clipboard.writeText(shown.slice(shown.lastIndexOf('/') + 1)),
+    }];
     if (local && (local.group === 'staged' || local.group === 'unstaged') && typeof local.path === 'string') {
-      items.push({ id: 'discard-file', label: 'Discard changes…', click: () => {
+      items.push({ type: 'separator' }, { id: 'discard-file', label: 'Discard changes…', click: () => {
         if (!owner.isDestroyed()) owner.webContents.send('repo:discard-file-requested', path, local.group, local.path);
       } });
     }

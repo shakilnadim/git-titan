@@ -23,7 +23,8 @@ type FileSelection = ({ path: string } & ({ commitId: string; index: number } | 
 type HistorySelection = string | null | StashEntry;
 type SelectFile = (file: FileSelection) => void;
 type SelectHunk = (hunk: string, lineOffsets?: number[]) => void;
-type OpenFileMenu = (event: MouseEvent, file: string, start?: string, local?: { group: ChangeGroup; path: string }) => void;
+// file is the path to follow in file history; current, when different, is the path the file has now.
+type OpenFileMenu = (event: MouseEvent, file: string, start?: string, local?: { group: ChangeGroup; path: string }, current?: string) => void;
 type SuccessNotice = { id: number; path: string; text: string };
 type StashControls = {
   busy: boolean;
@@ -1579,7 +1580,7 @@ function StashInspector({ path, stash, selectedFile, onSelectFile, onFileMenu }:
           <FileList files={details[group].map((file, index) => ({ ...file, index }))} view={fileView}
             renderFile={(file, depth) => <FileButton key={file.path} file={file} depth={depth}
               selected={selectedFile?.stashGroup === group && selectedFile.index === file.index}
-              onContextMenu={(event) => onFileMenu(event, file.previousPath ?? file.path)}
+              onContextMenu={(event) => onFileMenu(event, file.previousPath ?? file.path, undefined, undefined, file.path)}
               onClick={() => onSelectFile({ stashId: stash.id, stashGroup: group, index: file.index, path: file.path })} />} />
         </div>
       </section>)}
@@ -2157,9 +2158,9 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     onCloseSearch();
   }
 
-  function openFileMenu(event: MouseEvent, path: string, start?: string, local?: { group: ChangeGroup; path: string }) {
+  function openFileMenu(event: MouseEvent, path: string, start?: string, local?: { group: ChangeGroup; path: string }, current?: string) {
     event.preventDefault();
-    void window.titan.fileMenu(repo.path, path, start, local).catch((reason) => setSidebarError(message(reason)));
+    void window.titan.fileMenu(repo.path, path, start, local, current).catch((reason) => setSidebarError(message(reason)));
   }
 
   function openCommitMenu(event: MouseEvent, id: string) {
