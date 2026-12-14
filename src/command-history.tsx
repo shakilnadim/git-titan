@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { CommandEntry, CommandOutput } from './shared';
+import { ErrorMessage } from './error-message';
 
 function commandLine({ executable, args }: CommandEntry) {
   return [executable, ...args].map((arg) => !arg || /[\s"\u0000-\u001f]/.test(arg) ? JSON.stringify(arg) : arg).join(' ');
@@ -23,7 +24,7 @@ function Output({ repository, id, status }: Pick<CommandEntry, 'repository' | 'i
   }, [repository, id, status]);
 
   if (status === undefined) return <p className="panel-note">Command is running…</p>;
-  if (error) return <p className="panel-note error" role="alert">Could not load command output.</p>;
+  if (error) return <ErrorMessage message="Could not load command output." />;
   if (!output) return <p className="panel-note" role="status">Loading output…</p>;
   if (!output.stdout && !output.stderr) return <p className="panel-note">No output.</p>;
   return <>
@@ -94,7 +95,7 @@ export function CommandHistory({ repository }: { repository: string | null }) {
       <button type="button" className="refresh-changes" disabled={!loaded || clearing || !entries.size}
         onClick={() => void clearHistory()}>Clear history</button>
     </div>
-    {error && <p className="panel-note error" role="alert">{error}</p>}
+    <ErrorMessage message={error} onDismiss={() => setError('')} />
     {selected ? <>
       <ul className="command-list" aria-label="Commands" ref={list}>
         {newestFirst.map((entry) => <li key={entry.id}>

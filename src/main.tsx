@@ -2,6 +2,7 @@ import { Activity, Fragment, useCallback, useEffect, useEffectEvent, useId, useL
 import { createRoot } from 'react-dom/client';
 import { CommandHistory } from './command-history';
 import { scanConflictBlocks, type ConflictBlock } from './conflicts';
+import { ErrorMessage } from './error-message';
 import { hunkHeader, parseTextHunks } from './diff-hunks';
 import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
 import { HistoryColumns, PaneDivider, PaneLayoutProvider, ResizableList } from './pane-layout';
@@ -329,6 +330,24 @@ function RefIcon({ kind }: { kind: Ref['kind'] }) {
   </svg>;
 }
 
+function SectionIcon({ kind }: { kind: ReferenceSection }) {
+  const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round' } as const;
+  return <svg className={`section-icon ${kind}`} viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+    {kind === 'branch' ? <>
+      <rect x="1.5" y="2.5" width="13" height="9" rx="1.5" {...stroke} fill="currentColor" fillOpacity=".18" />
+      <path d="M5 14h6M8 11.5V14" {...stroke} />
+    </> : kind === 'remote' ? <path d="M4.6 12.5h7.2a2.7 2.7 0 0 0 .5-5.35A4.2 4.2 0 0 0 4.2 6.3a3.1 3.1 0 0 0 .4 6.2Z" {...stroke} fill="currentColor" fillOpacity=".18" />
+    : kind === 'stash' ? <>
+      <rect x="1.8" y="2.5" width="12.4" height="3.5" rx="1" {...stroke} fill="currentColor" fillOpacity=".18" />
+      <path d="M2.8 6v6.5a1 1 0 0 0 1 1h8.4a1 1 0 0 0 1-1V6M6.3 8.7h3.4" {...stroke} />
+    </> : <>
+      <path d="M2 2.75v4.1c0 .4.16.78.44 1.06l5.65 5.65a1.5 1.5 0 0 0 2.12 0l3.33-3.33a1.5 1.5 0 0 0 0-2.12L7.9 2.44A1.5 1.5 0 0 0 6.85 2H2.75a.75.75 0 0 0-.75.75Z"
+        {...stroke} fill="currentColor" fillOpacity=".18" />
+      <circle cx="5.2" cy="5.2" r="1.1" fill="currentColor" />
+    </>}
+  </svg>;
+}
+
 function TrackingArrow({ down = false }: { down?: boolean }) {
   return <svg viewBox="0 0 8 10" aria-hidden="true">
     <path d={down ? 'M4 0v9.2M.8 6 4 9.2 7.2 6' : 'M4 10V.8M.8 4 4 .8 7.2 4'} fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" />
@@ -381,7 +400,7 @@ function StashSection({ stashes, selected, open, onOpenChange, onSelect, control
     const next = event.currentTarget.open;
     if (next !== open) onOpenChange(next);
   }}>
-    <summary>Stashes {stashes && <span>{stashes.length}</span>}</summary>
+    <summary><SectionIcon kind="stash" />Stashes {stashes && <span>{stashes.length}</span>}</summary>
     <ResizableList pane="stash">
       {stashes?.length ? <ul className="stash-list">
         {stashes.map((entry) => <li key={`${entry.selector}:${entry.id}`} onContextMenu={(event) => controls.menu(event, entry)}>
@@ -576,7 +595,9 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
       const { source, destination, currentBranch } = pending;
       const result = await window.titan.mergeBranches(repo.path, source, destination, currentBranch, squash);
       const conflicted = await onMergeChanged('repo' in result ? result.repo : undefined, Boolean(result.error));
-      if (result.error) onError(conflicted ? 'This merge has conflicts. Open the conflicted files in Local Changes to resolve them.' : result.error);
+      if (result.error) {
+        if (!conflicted) onError(result.error);
+      }
       else if ('refreshError' in result) onError(`Merge finished. Reopen the repository to refresh its history.\n${result.refreshError}`);
       else onSuccess(squash ? `Finished squash merge from ${source}.` : `Finished merging ${source} into ${destination}.`);
     } catch (reason) {
@@ -705,21 +726,21 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
         </button>
       </div>
     </form>}
-    <StashSection stashes={stashes} selected={selectedStash} open={openSections.stash} onOpenChange={(open) => setSectionOpen('stash', open)}
-      onSelect={onSelectStash} controls={stashControls} />
     {groups.map(({ label, kind }) => {
       const refs = repo.refs.filter((ref) => ref.kind === kind && (kind === 'tag' || ref.name.toLowerCase().includes(query)));
       const currentWithoutCommits = kind === 'branch' && !repo.head && repo.branch.toLowerCase().includes(query) ? repo.branch : '';
       const count = refs.length + Number(Boolean(currentWithoutCommits));
       const open = openSections[kind] || (kind !== 'tag' && Boolean(query));
-      return <details key={kind} open={open} onToggle={(event) => {
+      return <Fragment key={kind}>{kind === 'tag' && <StashSection stashes={stashes} selected={selectedStash} open={openSections.stash}
+        onOpenChange={(open) => setSectionOpen('stash', open)} onSelect={onSelectStash} controls={stashControls} />}
+      <details open={open} onToggle={(event) => {
         const element = event.currentTarget;
         const searching = kind !== 'tag' && Boolean(query);
         if (element.open !== openSections[kind] && !(searching && element.open)) setSectionOpen(kind, element.open);
         // A toggle event can arrive after a search has re-rendered the section; keep the DOM in step with it.
         if (searching && !element.open) element.open = true;
       }}>
-        <summary>{label}<span>{count}</span></summary>
+        <summary><SectionIcon kind={kind} />{label}<span>{count}</span></summary>
         <ResizableList pane={kind}>
           {query && kind !== 'tag' && count === 0 && <p className="panel-note">No matching {label.toLowerCase()}.</p>}
           {currentWithoutCommits && <button ref={currentBranchButton} type="button" className="reference" aria-current="true" title="Current branch · No commits yet"
@@ -730,7 +751,7 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
           </button>}
           {kind === 'tag' ? refs.map((ref) => renderRef(ref, 0)) : renderFolder(buildRefTree(refs), kind, 0)}
         </ResizableList>
-      </details>;
+      </details></Fragment>;
     })}
   </aside>;
 }
@@ -989,7 +1010,7 @@ function Patch({ load, wholeFile, live = false, onDiscardHunk, onStageHunk, stag
     };
   }, [load, live]);
 
-  if (error) return <p className="panel-note error" role="alert">{error}</p>;
+  if (error) return <ErrorMessage message={error} />;
   if (typeof diff === 'object' && !('text' in diff)) return <div className="image-diff">
     {diff.before && <ImageVersion label="Before" source={diff.before} />}
     {diff.after && <ImageVersion label="After" source={diff.after} />}
@@ -1135,35 +1156,175 @@ function FileHistoryViewer({ repository, history, onClose, onError }: {
   </div>;
 }
 
-function FileButton({ file, selected, disabled, onClick, onContextMenu }: {
+function FileButton({ file, selected, disabled, depth, onClick, onContextMenu }: {
   file: ChangedFile;
   selected: boolean;
   disabled?: boolean;
+  // Set when the file is shown in a tree: only its name is shown, indented to its folder.
+  depth?: number;
   onClick: () => void;
   onContextMenu: (event: MouseEvent) => void;
 }) {
   const { status, path, previousPath } = file;
   const label = previousPath ? `${previousPath} → ${path}` : path;
-  return <button className="file" type="button" title={label} aria-pressed={selected} disabled={disabled} onClick={onClick} onContextMenu={onContextMenu}>
-    <span className={`file-status ${status}`} title={statusLabels[status]}>{status}</span><span className="truncate">{label}</span>
+  const name = depth === undefined ? label : path.slice(path.lastIndexOf('/') + 1);
+  return <button className="file" type="button" title={label} aria-pressed={selected} disabled={disabled} onClick={onClick} onContextMenu={onContextMenu}
+    style={depth === undefined ? undefined : { paddingInlineStart: treeIndent(depth) }}>
+    <span className={`file-status ${status}`} title={statusLabels[status]}>{status}</span><span className="truncate">{name}</span>
   </button>;
+}
+
+type FileView = 'path' | 'tree';
+
+function readFileView(path: string): FileView {
+  try {
+    if (localStorage.getItem(`git-titan.file-view.${path}`) === 'tree') return 'tree';
+  } catch {
+    // Use the default when storage is unavailable.
+  }
+  return 'path';
+}
+
+// How changed files are listed in a repository, remembered per repository.
+function useFileView(path: string) {
+  const [view, setView] = useState(() => readFileView(path));
+  useEffect(() => setView(readFileView(path)), [path]);
+  const change = useCallback((next: FileView) => {
+    setView(next);
+    try {
+      localStorage.setItem(`git-titan.file-view.${path}`, next);
+    } catch {
+      // Keep the setting in memory for the current session.
+    }
+  }, [path]);
+  return [view, change] as const;
+}
+
+function FileViewToggle({ view, onChange }: { view: FileView; onChange: (view: FileView) => void }) {
+  return <div className="file-view-toggle" role="group" aria-label="Show files as">
+    {(['path', 'tree'] as const).map((option) => <button key={option} type="button" aria-pressed={view === option}
+      title={option === 'path' ? 'Show full file paths' : 'Show files in folders'} onClick={() => onChange(option)}>
+      {option === 'path' ? 'Path' : 'Tree'}
+    </button>)}
+  </div>;
+}
+
+function treeIndent(depth: number) {
+  return `${13 + depth * 14}px`;
+}
+
+type FileFolder<T> = { name: string; path: string; folders: FileFolder<T>[]; files: T[] };
+
+function buildFileTree<T extends { path: string }>(files: readonly T[]) {
+  const root: FileFolder<T> = { name: '', path: '', folders: [], files: [] };
+  for (const file of files) {
+    const parts = file.path.split('/');
+    let folder = root;
+    for (const part of parts.slice(0, -1)) {
+      const path = folder.path ? `${folder.path}/${part}` : part;
+      let child = folder.folders.find((entry) => entry.path === path);
+      if (!child) {
+        child = { name: part, path, folders: [], files: [] };
+        folder.folders.push(child);
+      }
+      folder = child;
+    }
+    folder.files.push(file);
+  }
+  // Join folders that hold only one folder, so deep single paths take one row.
+  const compact = (folder: FileFolder<T>): FileFolder<T> => {
+    let current = folder;
+    while (current.files.length === 0 && current.folders.length === 1 && current !== root) {
+      const [only] = current.folders;
+      current = { ...only, name: `${current.name}/${only.name}` };
+    }
+    return { ...current, folders: current.folders.map(compact).sort((a, b) => a.name.localeCompare(b.name)),
+      files: [...current.files].sort((a, b) => a.path.localeCompare(b.path)) };
+  };
+  return compact(root);
+}
+
+// Changed files as a flat list of paths, or nested in collapsible folders.
+function FileList<T extends { path: string }>({ files, view, renderFile }: {
+  files: readonly T[];
+  view: FileView;
+  renderFile: (file: T, depth?: number) => ReactNode;
+}) {
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const tree = useMemo(() => view === 'tree' ? buildFileTree(files) : undefined, [files, view]);
+  if (!tree) return <>{files.map((file) => renderFile(file))}</>;
+  const toggle = (path: string) => setCollapsed((current) => {
+    const next = new Set(current);
+    if (!next.delete(path)) next.add(path);
+    return next;
+  });
+  const renderFolder = (folder: FileFolder<T>, depth: number): ReactNode => <Fragment key={`folder:${folder.path}`}>
+    {folder.folders.map((child) => {
+      const open = !collapsed.has(child.path);
+      return <Fragment key={`folder:${child.path}`}>
+        <button type="button" className="file-folder" aria-expanded={open} title={child.path}
+          style={{ paddingInlineStart: treeIndent(depth) }} onClick={() => toggle(child.path)}>
+          <span className={`folder-caret${open ? ' open' : ''}`} aria-hidden="true" />
+          <FolderIcon open={open} /><span className="truncate">{child.name}</span>
+        </button>
+        {open && renderFolder(child, depth + 1)}
+      </Fragment>;
+    })}
+    {folder.files.map((file) => renderFile(file, depth))}
+  </Fragment>;
+  return <div className="file-tree">{renderFolder(tree, 0)}</div>;
+}
+
+type ConflictPick = { side: 'current' | 'incoming'; index: number };
+
+function conflictLines(text: string) {
+  return text ? text.split(/(?<=\n)/) : [];
+}
+
+function withNewline(line: string) {
+  return /\n$/.test(line) ? line : `${line}\n`;
+}
+
+// The working file with each resolved block replaced by its picked lines, in the order they were picked.
+function mergedConflictText(text: string, blocks: ConflictBlock[], resolutions: ReadonlyMap<number, ConflictPick[]>) {
+  let result = '';
+  let position = 0;
+  blocks.forEach((block, index) => {
+    result += text.slice(position, block.start);
+    const picks = resolutions.get(index);
+    result += picks ? picks.map(({ side, index: line }) => withNewline(conflictLines(block[side])[line] ?? '')).join('') : text.slice(block.start, block.end);
+    position = block.end;
+  });
+  return result + text.slice(position);
 }
 
 function ConflictResolver({ repo, file, onResolved, onError }: {
   repo: string; file: string; onResolved: () => Promise<void>; onError: (error: string) => void;
 }) {
   const [details, setDetails] = useState<ConflictDetails>();
-  const [draft, setDraft] = useState('');
   const [loadingError, setLoadingError] = useState('');
   const [saving, setSaving] = useState(false);
-  const { blocks, hasMarkers } = useMemo(() => scanConflictBlocks(draft, details?.markerSize ?? 7), [draft, details?.markerSize]);
+  // How each block of the working file is resolved, by block index. A block without an entry is unresolved.
+  const [resolutions, setResolutions] = useState<ReadonlyMap<number, ConflictPick[]>>(new Map());
+  // Resolved blocks whose Current and Incoming lines are still shown for picking.
+  const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set());
+  // Free text edits; once set, the file is edited as text instead of block by block.
+  const [manual, setManual] = useState<string>();
+  const original = details?.workingText;
+  const markerSize = details?.markerSize ?? 7;
+  const scanned = useMemo(() => scanConflictBlocks(original ?? '', markerSize), [original, markerSize]);
+  const manualScan = useMemo(() => manual === undefined ? undefined : scanConflictBlocks(manual, markerSize), [manual, markerSize]);
+  // Markers the block view cannot pair up can only be fixed as text.
+  const blockView = original !== undefined && manual === undefined && !(scanned.hasMarkers && !scanned.blocks.length);
 
   useEffect(() => {
     let active = true;
     window.titan.conflict(repo, file).then((conflict) => {
       if (!active) return;
       setDetails(conflict);
-      setDraft(conflict.workingText ?? '');
+      setResolutions(new Map());
+      setExpanded(new Set());
+      setManual(undefined);
     }, (reason) => { if (active) setLoadingError(message(reason)); });
     return () => { active = false; };
   }, [repo, file]);
@@ -1181,65 +1342,146 @@ function ConflictResolver({ repo, file, onResolved, onError }: {
     }
   }
 
-  function acceptBlock(block: ConflictBlock, text: string) {
-    setDraft(`${draft.slice(0, block.start)}${text}${draft.slice(block.end)}`);
+  function setResolution(index: number, picks: ConflictPick[] | undefined) {
+    setResolutions((current) => {
+      const next = new Map(current);
+      if (picks) next.set(index, picks);
+      else next.delete(index);
+      return next;
+    });
   }
 
-  if (loadingError) return <p className="panel-note error" role="alert">{loadingError}</p>;
+  function setExpandedBlock(index: number, open: boolean) {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (open) next.add(index);
+      else next.delete(index);
+      return next;
+    });
+  }
+
+  function accept(index: number, sides: ConflictPick['side'][]) {
+    const block = scanned.blocks[index];
+    setResolution(index, sides.flatMap((side) => conflictLines(block[side]).map((_, line) => ({ side, index: line }))));
+    setExpandedBlock(index, false);
+  }
+
+  function togglePick(index: number, pick: ConflictPick, checked: boolean) {
+    const list = (resolutions.get(index) ?? []).filter(({ side, index: line }) => side !== pick.side || line !== pick.index);
+    const next = checked ? [...list, pick] : list;
+    setResolution(index, next.length ? next : undefined);
+    setExpandedBlock(index, true);
+  }
+
+  if (loadingError) return <ErrorMessage message={loadingError} />;
   if (!details) return <p className="panel-note" role="status">Loading conflict…</p>;
   const sides = [{ kind: 'current', label: 'Current', side: details.current },
     { kind: 'incoming', label: 'Incoming', side: details.incoming }] as const;
 
-  const original = details.workingText;
-  const blockPreviewLimit = 30;
+  const { blocks } = scanned;
+  const remaining = blocks.length - resolutions.size;
+  const text = manual ?? (original !== undefined ? mergedConflictText(original, blocks, resolutions) : undefined);
+  const hasMarkers = manualScan ? manualScan.hasMarkers : blockView ? remaining > 0 : scanned.hasMarkers;
+  const status = manualScan ? (manualScan.blocks.length ? `${manualScan.blocks.length} conflict ${manualScan.blocks.length === 1 ? 'block' : 'blocks'} remaining`
+      : manualScan.hasMarkers ? 'Conflict markers remain in the text. Edit them below.' : 'No conflict markers in the text')
+    : blockView ? (remaining ? `${remaining} conflict ${remaining === 1 ? 'block' : 'blocks'} remaining` : 'All conflict blocks resolved')
+    : 'Conflict markers could not be matched. Edit them below.';
+
+  const resultLines = (block: ConflictBlock, picks: ConflictPick[]) => picks.length
+    ? picks.map(({ side, index }, order) => <span key={order} className={`conflict-result-line ${side}`} title={`From ${side} line ${index + 1}`}>
+      {(conflictLines(block[side])[index] ?? '').replace(/\r?\n$/, '')}
+    </span>)
+    : <span className="conflict-result-line empty">(No lines)</span>;
+
+  const blockSection = (block: ConflictBlock, index: number) => {
+    const picks = resolutions.get(index);
+    const lines = { current: conflictLines(block.current), incoming: conflictLines(block.incoming) };
+    if (picks && !expanded.has(index)) return <section className="conflict-block resolved" aria-label={`Conflict at line ${block.line}`}>
+      <header><h3>Conflict at line {block.line} · resolved</h3>
+        <span className="conflict-block-actions">
+          <button type="button" className="refresh-changes" disabled={saving} onClick={() => setExpandedBlock(index, true)}>Change</button>
+          <button type="button" className="refresh-changes" disabled={saving} onClick={() => setResolution(index, undefined)}>Undo</button>
+        </span>
+      </header>
+      <pre className="conflict-result" role="region" aria-label="Accepted lines">{resultLines(block, picks)}</pre>
+    </section>;
+    const side = (kind: ConflictPick['side'], label: string) => <section className={`conflict-side ${kind}`} aria-label={`${label} change`}>
+      <header><h3>{label}</h3><button type="button" className="refresh-changes" disabled={saving}
+        onClick={() => accept(index, [kind])}>Accept {kind}</button></header>
+      <pre>{lines[kind].length ? lines[kind].map((line, number) => {
+        const order = picks?.findIndex((pick) => pick.side === kind && pick.index === number) ?? -1;
+        return <span className="conflict-line" key={number} data-selected={order >= 0 ? '' : undefined}>
+          <span className="patch-line-select">
+            <input type="checkbox" aria-label={`Add ${kind} line ${number + 1}`} checked={order >= 0} disabled={saving}
+              onChange={(event) => togglePick(index, { side: kind, index: number }, event.currentTarget.checked)} />
+          </span>
+          <span className="conflict-pick-order" aria-hidden="true">{order >= 0 ? order + 1 : ''}</span>
+          {line.replace(/\r?\n$/, '')}
+        </span>;
+      }) : '(No lines)'}</pre>
+    </section>;
+    return <section className="conflict-block" aria-label={`Conflict at line ${block.line}`}>
+      <header><h3>Conflict at line {block.line}</h3>
+        <span className="conflict-block-actions">
+          {picks && <button type="button" className="refresh-changes" disabled={saving} onClick={() => setResolution(index, undefined)}>Clear</button>}
+          <button type="button" className="refresh-changes accept-both" disabled={saving}
+            onClick={() => accept(index, ['current', 'incoming'])}>Accept both</button>
+          {picks && <button type="button" className="refresh-changes accept-both" disabled={saving}
+            onClick={() => setExpandedBlock(index, false)}>Done</button>}
+        </span>
+      </header>
+      <div className="conflict-sides">
+        {side('current', 'Current')}
+        <PaneDivider pane="conflict" />
+        {side('incoming', 'Incoming')}
+      </div>
+      {picks && <pre className="conflict-result" role="region" aria-label="Accepted lines">{resultLines(block, picks)}</pre>}
+    </section>;
+  };
+  // Text between blocks, trimmed of the newline that ends the previous segment so blocks sit flush against it.
+  const plain = (value: string, key: string) => value && <pre className="conflict-context" key={key}>{value.replace(/\r?\n$/, '')}</pre>;
   return <div className="conflict-resolver">
-    {original !== undefined && <div className={`conflict-status ${hasMarkers ? 'unresolved' : 'resolved'}`} role="status">
-      {blocks.length ? `${blocks.length} conflict ${blocks.length === 1 ? 'block' : 'blocks'} remaining`
-        : hasMarkers ? 'Conflict markers remain in the draft. Edit them below.' : 'No conflict markers in the draft'}
-    </div>}
-    <div className="conflict-sides">
+    <div className="conflict-toolbar">
+      {original !== undefined && <div className={`conflict-status ${hasMarkers ? 'unresolved' : 'resolved'}`} role="status">{status}</div>}
+      <div className="conflict-whole-file">
+        {sides.map(({ kind, side }) => <button key={kind} type="button" className={`refresh-changes ${kind}`} disabled={saving}
+          title={side ? `Resolve the whole file with the ${kind} version` : `Resolve by deleting the file`}
+          onClick={() => void resolve({ kind })}>{side ? `Use ${kind} version` : `Accept ${kind} deletion`}</button>)}
+      </div>
+    </div>
+    {original === undefined ? <div className="conflict-sides">
       {sides.map(({ kind, label, side }) => <Fragment key={kind}>
         {kind === 'incoming' && <PaneDivider pane="conflict" />}
         <section className={`conflict-side ${kind}`} aria-label={`${label} version`}>
-          <header><h3>{label}</h3>
-            <button type="button" className="refresh-changes" disabled={saving} onClick={() => void resolve({ kind })}>
-              {side ? `Use ${kind} version` : `Accept ${kind} deletion`}
-            </button>
-          </header>
+          <header><h3>{label}</h3></header>
           {side?.text !== undefined ? <pre>{side.text || '(Empty file)'}</pre>
             : <p className="panel-note">{side ? `Preview unavailable · ${side.id.slice(0, 7)}` : 'Deleted on this side.'}</p>}
         </section>
       </Fragment>)}
-    </div>
-    {blocks.slice(0, blockPreviewLimit).map((block) => <section className="conflict-block" key={block.start} aria-label={`Conflict at line ${block.line}`}>
-      <header><h3>Conflict at line {block.line}</h3>
-        <button type="button" className="refresh-changes accept-both" disabled={saving}
-          onClick={() => acceptBlock(block, block.current + block.incoming)}>Accept both</button>
-      </header>
-      <div className="conflict-sides">
-        <section className="conflict-side current" aria-label="Current change">
-          <header><h3>Current</h3><button type="button" className="refresh-changes" disabled={saving}
-            onClick={() => acceptBlock(block, block.current)}>Accept current</button></header>
-          <pre>{block.current || '(No lines)'}</pre>
-        </section>
-        <PaneDivider pane="conflict" />
-        <section className="conflict-side incoming" aria-label="Incoming change">
-          <header><h3>Incoming</h3><button type="button" className="refresh-changes" disabled={saving}
-            onClick={() => acceptBlock(block, block.incoming)}>Accept incoming</button></header>
-          <pre>{block.incoming || '(No lines)'}</pre>
-        </section>
-      </div>
-    </section>)}
-    {blocks.length > blockPreviewLimit && <p className="panel-note">More blocks appear as you resolve these.</p>}
-    {original !== undefined ? <form className="conflict-edit" onSubmit={(event) => {
+    </div> : blockView ? <section className="conflict-merged" aria-label="Merged file">
+      {blocks.map((block, index) => <Fragment key={block.start}>
+        {plain(original.slice(index ? blocks[index - 1].end : 0, block.start), `text-${block.start}`)}
+        {blockSection(block, index)}
+      </Fragment>)}
+      {plain(original.slice(blocks.at(-1)?.end ?? 0), 'text-end')}
+      {!original && <p className="panel-note">(Empty file)</p>}
+    </section> : <label className="conflict-edit">Resolved file<textarea rows={16} value={text} spellCheck={false} disabled={saving}
+      onChange={(event) => setManual(event.target.value)} /></label>}
+    {original !== undefined ? <form className="conflict-actions" onSubmit={(event) => {
       event.preventDefault();
-      if (!hasMarkers) void resolve({ kind: 'edit', text: draft, original });
+      if (!hasMarkers && text !== undefined) void resolve({ kind: 'edit', text, original });
     }}>
-      <label>Resolved file<textarea rows={12} value={draft} spellCheck={false} disabled={saving} onChange={(event) => setDraft(event.target.value)} /></label>
-      <div><button type="submit" className="open-button" disabled={saving || hasMarkers}>{saving ? 'Saving…' : 'Save and stage resolution'}</button></div>
-    </form> : <p className="panel-note">Choose a version above, or resolve the file externally.</p>}
-    <div className="conflict-working"><button type="button" className="refresh-changes" disabled={saving}
-      title="Stage the file currently on disk" onClick={() => void resolve({ kind: 'working' })}>Stage external edits</button></div>
+      {blockView ? <button type="button" className="refresh-changes" disabled={saving} onClick={() => setManual(text)}>Edit as text</button>
+        : manual !== undefined && <button type="button" className="refresh-changes" disabled={saving}
+          title="Discard text edits and return to the block view" onClick={() => setManual(undefined)}>Back to blocks</button>}
+      <button type="button" className="refresh-changes" disabled={saving}
+        title="Stage the file currently on disk" onClick={() => void resolve({ kind: 'working' })}>Stage external edits</button>
+      <button type="submit" className="open-button" disabled={saving || hasMarkers}>{saving ? 'Saving…' : 'Save and stage resolution'}</button>
+    </form> : <>
+      <p className="panel-note">Choose a version above, or resolve the file externally.</p>
+      <div className="conflict-actions"><button type="button" className="refresh-changes" disabled={saving}
+        title="Stage the file currently on disk" onClick={() => void resolve({ kind: 'working' })}>Stage external edits</button></div>
+    </>}
   </div>;
 }
 
@@ -1257,6 +1499,8 @@ function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, onFileMe
 }) {
   const [details, setDetails] = useState<CommitDetails>();
   const [error, setError] = useState('');
+  const [fileView, setFileView] = useFileView(repo.path);
+  const indexedFiles = useMemo(() => details?.files.map((file, index) => ({ ...file, index })) ?? [], [details]);
   useEffect(() => {
     let active = true;
     window.titan.details(repo.path, commit.id, consumeCommitSelection(commit.id))
@@ -1267,6 +1511,7 @@ function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, onFileMe
   return <aside className="inspector" aria-label="Commit details">
     <div className="pane-heading">Commit details
       <div className="commit-actions">
+        <FileViewToggle view={fileView} onChange={setFileView} />
         <button type="button" className="refresh-changes" aria-label="Copy commit SHA" title={`Copy ${commit.id}`}
           onClick={() => void window.titan.copyCommitSha(repo.path, commit.id)
             .then(() => onSuccess('Commit SHA copied.'), (reason) => onError(message(reason)))}>
@@ -1285,13 +1530,13 @@ function Inspector({ repo, commit, pullSource, fileIndex, onSelectFile, onFileMe
     </div>
     <div className="files-heading">Changed files {details && <span>{details.files.length}</span>}</div>
     {commit.parents.length > 1 && <p className="merge-note">Compared with first parent <code>{commit.parents[0].slice(0, 7)}</code></p>}
-    {error && <p className="panel-note error" role="alert">{error}</p>}
+    <ErrorMessage message={error} />
     {!details && !error && <p className="panel-note">Loading commit…</p>}
     {details?.files.length === 0 && <p className="panel-note">No changed files.</p>}
     {details && details.files.length > 0 && <div className="files">
-      {details.files.map((file, index) => <FileButton key={file.path} file={file} selected={fileIndex === index}
-        onContextMenu={(event) => onFileMenu(event, file.path, commit.id)}
-        onClick={() => onSelectFile({ commitId: commit.id, index, path: file.path })} />)}
+      <FileList files={indexedFiles} view={fileView} renderFile={(file, depth) => <FileButton key={file.path} file={file} depth={depth}
+        selected={fileIndex === file.index} onContextMenu={(event) => onFileMenu(event, file.path, commit.id)}
+        onClick={() => onSelectFile({ commitId: commit.id, index: file.index, path: file.path })} />} />
     </div>}
   </aside>;
 }
@@ -1305,6 +1550,7 @@ function StashInspector({ path, stash, selectedFile, onSelectFile, onFileMenu }:
 }) {
   const [details, setDetails] = useState<StashDetails>();
   const [error, setError] = useState('');
+  const [fileView, setFileView] = useFileView(path);
 
   useEffect(() => {
     let active = true;
@@ -1315,19 +1561,22 @@ function StashInspector({ path, stash, selectedFile, onSelectFile, onFileMenu }:
   }, [path, stash.id]);
 
   return <aside className="inspector" aria-label="Stash details">
-    <div className="pane-heading">Stash details <code title={stash.id}>{stash.selector}</code></div>
+    <div className="pane-heading">Stash details <div className="commit-actions">
+      <FileViewToggle view={fileView} onChange={setFileView} /><code title={stash.id}>{stash.selector}</code>
+    </div></div>
     <div className="commit-info"><h2>{stash.summary || stash.selector}</h2></div>
-    {error && <p className="panel-note error" role="alert">{error}</p>}
+    <ErrorMessage message={error} />
     {!details && !error && <p className="panel-note" role="status">Loading stash…</p>}
     {details && <div className="files">
       {stashGroups.every(({ group }) => details[group].length === 0) && <p className="panel-note">No changed files.</p>}
       {stashGroups.map(({ group, label }) => details[group].length > 0 && <section key={group} aria-label={`${label} files`}>
         <div className="files-heading">{label} files <span>{details[group].length}</span></div>
         <div className="file-group-content">
-          {details[group].map((file, index) => <FileButton key={file.path} file={file}
-            selected={selectedFile?.stashGroup === group && selectedFile.index === index}
-            onContextMenu={(event) => onFileMenu(event, file.previousPath ?? file.path)}
-            onClick={() => onSelectFile({ stashId: stash.id, stashGroup: group, index, path: file.path })} />)}
+          <FileList files={details[group].map((file, index) => ({ ...file, index }))} view={fileView}
+            renderFile={(file, depth) => <FileButton key={file.path} file={file} depth={depth}
+              selected={selectedFile?.stashGroup === group && selectedFile.index === file.index}
+              onContextMenu={(event) => onFileMenu(event, file.previousPath ?? file.path)}
+              onClick={() => onSelectFile({ stashId: stash.id, stashGroup: group, index: file.index, path: file.path })} />} />
         </div>
       </section>)}
     </div>}
@@ -1352,6 +1601,7 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
 }) {
   const [operation, setOperation] = useState<'stage' | 'unstage' | 'commit' | 'generate'>();
   const [actionError, setActionError] = useState('');
+  const [fileView, setFileView] = useFileView(path);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [agent, setAgent] = useState(readCommitAgent);
@@ -1432,21 +1682,24 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
   }
 
   return <aside className="inspector local-inspector" aria-label="Local changes">
-    <div className="pane-heading">Local Changes <button className="refresh-changes" type="button" disabled={Boolean(operation)}
-      onClick={() => { onRefresh(); void refreshChanges(true, true); }}>Refresh</button></div>
-    {error && <p className="panel-note error" role="alert">{error}</p>}
+    <div className="pane-heading">Local Changes <div className="commit-actions">
+      <FileViewToggle view={fileView} onChange={setFileView} />
+      <button className="refresh-changes" type="button" disabled={Boolean(operation)}
+        onClick={() => { onRefresh(); void refreshChanges(true, true); }}>Refresh</button>
+    </div></div>
+    <ErrorMessage message={error} />
     {!changes && !error && <p className="panel-note" role="status">Loading local changes…</p>}
     {changes && <div className="files">
       {hasConflicts && <section aria-label="Conflicted files">
         <div className="files-heading conflict-heading">Conflicted files <span>{conflicts.length}</span></div>
         <div className="file-group-content">
-          {conflicts.map((file) => <div className="local-file-row conflict-file" key={file.path}>
-            <FileButton file={file} selected={Boolean(selectedFile && 'group' in selectedFile && selectedFile.group === 'unstaged' && selectedFile.path === file.path)}
+          <FileList files={conflicts} view={fileView} renderFile={(file, depth) => <div className="local-file-row conflict-file" key={file.path}>
+            <FileButton file={file} depth={depth} selected={Boolean(selectedFile && 'group' in selectedFile && selectedFile.group === 'unstaged' && selectedFile.path === file.path)}
               onContextMenu={(event) => onFileMenu(event, file.path)}
               onClick={() => onSelectFile({ group: 'unstaged', path: file.path })} />
             <button type="button" className="staging-button" aria-label={`Resolve ${file.path}`}
               onClick={() => onSelectFile({ group: 'unstaged', path: file.path })}>Resolve</button>
-          </div>)}
+          </div>} />
         </div>
       </section>}
       {groups.map(({ group, label }) => {
@@ -1465,9 +1718,8 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
           </span></div>
           <ResizableList pane={group}>
             {files.length === 0 && <p className="panel-note">No {group} changes.</p>}
-            {files.map((file) => {
-              return <div className="local-file-row" key={file.path}>
-                <FileButton file={file} disabled={Boolean(operation)}
+            <FileList files={files} view={fileView} renderFile={(file, depth) => <div className="local-file-row" key={file.path}>
+                <FileButton file={file} depth={depth} disabled={Boolean(operation)}
                   onContextMenu={(event) => onFileMenu(event, file.previousPath ?? file.path, undefined, { group, path: file.path })}
                   selected={Boolean(selectedFile && 'group' in selectedFile && selectedFile.group === group && selectedFile.path === file.path)}
                   onClick={() => onSelectFile({ group, path: file.path })} />
@@ -1475,8 +1727,7 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
                   aria-label={`${actionLabel} ${file.path}`} disabled={Boolean(operation)} onClick={() => changeStaging(group, file.path)}>{actionLabel}</button>
                 <button type="button" className="staging-button danger-button" aria-label={`Discard ${group} changes to ${file.path}`}
                   disabled={Boolean(operation) || !onDiscardFile} onClick={() => onDiscardFile?.(group, file.path)}>Discard</button>
-              </div>;
-            })}
+              </div>} />
           </ResizableList>
         </section>;
       })}
@@ -1486,7 +1737,7 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
       <p className="commit-feedback">{commitOperationLabels[changes.commitOperation.operation]} in progress. {hasConflicts
         ? 'Resolve the conflicted files before continuing.'
         : `Use Continue ${changes.commitOperation.operation} in the toolbar when the resolution is staged.`}</p>
-      {actionError && <p className="commit-feedback error" role="alert">{actionError}</p>}
+      <ErrorMessage className="commit-feedback error" message={actionError} onDismiss={() => setActionError('')} />
     </div> : <form className="commit-form" onSubmit={(event) => { event.preventDefault(); commit(); }}>
       <div className="commit-agent-controls">
         <select aria-label="Commit message agent" value={agent} disabled={Boolean(operation)} onChange={(event) => {
@@ -1506,7 +1757,7 @@ function LocalInspector({ path, changes, error, refreshChanges, selectedFile, on
       {hasConflicts && <p className="commit-feedback">Resolve the conflicted files before committing.</p>}
       {changes?.squashSource && <p className="commit-feedback">Squashing from <strong>{changes.squashSource}</strong>.</p>}
       {(changes?.mergeHead || changes?.squashSource) && !hasConflicts && <p className="commit-feedback">Ready to commit the merge.</p>}
-      {actionError && <p className="commit-feedback error" role="alert">{actionError}</p>}
+      <ErrorMessage className="commit-feedback error" message={actionError} onDismiss={() => setActionError('')} />
       <button className="commit-button" type="submit" disabled={!canCommit}>{operation === 'commit' ? 'Committing…'
         : changes?.squashSource ? 'Commit squash' : changes?.mergeHead ? 'Commit merge' : 'Commit'}</button>
     </form>}
@@ -1984,9 +2235,11 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
   async function mergeChanged(next: Repository | undefined, failed: boolean) {
     if (next) branchChanged(next, !failed || next.branch !== repo.branch || next.head !== repo.head);
     const updated = await refreshChanges(true);
-    const conflicted = updated?.unstaged.some(({ status }) => status === 'U') ?? false;
-    if (conflicted || updated?.mergeHead || updated?.squashSource) selectCommit(null);
-    return conflicted;
+    const conflict = updated?.unstaged.find(({ status }) => status === 'U');
+    if (conflict || updated?.mergeHead || updated?.squashSource) selectCommit(null);
+    // Go straight to the first conflicted file instead of reporting the conflicts.
+    if (conflict) setFile({ group: 'unstaged', path: conflict.path });
+    return Boolean(conflict);
   }
 
   const loadPullRequestSources = useCallback(async (manual: boolean) => {
@@ -2426,6 +2679,11 @@ function App() {
     });
   }, []);
 
+  function dismissSyncError() {
+    if (!repo) return;
+    setSyncStatus((current) => current[repo.path] ? { ...current, [repo.path]: { ...current[repo.path], error: undefined, forcePushLease: undefined } } : current);
+  }
+
   function showSyncStatus(repo: Repository, status: Omit<SyncStatus, 'branch'>) {
     setSyncStatus((current) => ({ ...current, [repo.path]: { branch: repo.branch, ...status } }));
   }
@@ -2493,14 +2751,14 @@ function App() {
       </>}
     </header>
     {(error || syncNotice?.error || publishOptions) && <div className="notice-area">
-      {error && <div className="notice error" role="alert">{error}</div>}
-      {syncNotice?.error && <div className="notice error" role="alert">{syncNotice.error}
+      <ErrorMessage className="notice error" message={error} onDismiss={() => setError('')} />
+      {syncNotice?.error && <ErrorMessage className="notice error" message={syncNotice.error} onDismiss={dismissSyncError}>
         {repo && syncNotice.forcePushLease && !syncNotice.running && <div className="notice-actions">
           <span>Your branch and {upstreamName(repo) ?? 'its upstream'} have diverged.</span>
           <button type="button" className="refresh-changes danger-button"
             onClick={() => setForcePush({ path: repo.path, branch: repo.branch, lease: syncNotice.forcePushLease! })}>Force push with lease…</button>
         </div>}
-      </div>}
+      </ErrorMessage>}
       {repo && publishOptions && <form className="notice publish-form" aria-label="Push to a remote"
         onSubmit={(event) => { event.preventDefault(); void syncRepository(repo, 'push', publishOptions.remote); }}>
         <span className="truncate" title={repo.branch}>Publish <strong>{repo.branch}</strong></span>
@@ -2540,6 +2798,7 @@ function App() {
         <button type="button" className="command-toggle" aria-expanded={showCommands} aria-controls={showCommands ? 'command-history' : undefined}
           onClick={toggleCommandHistory}>Command history <span aria-hidden="true">{showCommands ? '▾' : '▴'}</span></button>
         {repo ? <><span className="truncate" title={repo.path}>{repo.path}</span><span>{repo.branch || 'Detached HEAD'}</span><span>{repo.commits.length}{repo.hasOlderCommits ? '+' : ''} commits</span></> : <span>{active ? 'Repository unavailable' : session ? 'No repository open' : ''}</span>}
+        {window.titan.version && <span className="app-version">Git Titan v{window.titan.version}</span>}
       </div>
       {showCommands && <>
         <CommandHistory key={commandRepository ?? ''} repository={commandRepository} />

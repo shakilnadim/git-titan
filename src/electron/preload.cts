@@ -4,6 +4,7 @@ import type { BranchStart, ChangeGroup, CommandEntry, CommitOperation, ResetMode
 const titan: Titan = {
   isMac: process.platform === 'darwin',
   supportsWsl: process.platform === 'win32',
+  version: process.argv.find((arg) => arg.startsWith('--titan-version='))?.slice('--titan-version='.length) ?? '',
   commandHistory: (path) => ipcRenderer.invoke('commands:history', path),
   clearCommandHistory: (path) => ipcRenderer.invoke('commands:clear', path),
   commandOutput: (path, id) => ipcRenderer.invoke('commands:output', path, id),

@@ -89,6 +89,7 @@ export type CommandOutput = { stdout: string; stderr: string };
 export type Titan = {
   isMac: boolean;
   supportsWsl: boolean;
+  version: string;
   commandHistory: (repository: string | null) => Promise<CommandEntry[]>;
   clearCommandHistory: (repository: string | null) => Promise<number>;
   commandOutput: (repository: string | null, id: number) => Promise<CommandOutput | undefined>;

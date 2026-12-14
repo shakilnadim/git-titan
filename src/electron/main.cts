@@ -142,7 +142,7 @@ function createWindow() {
   const next = new BrowserWindow({
     title: 'Git Titan', width: 1420, height: 900, minWidth: 900, minHeight: 580,
     backgroundColor: '#101317', autoHideMenuBar: true, icon,
-    webPreferences: { preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false },
+    webPreferences: { preload: join(__dirname, 'preload.cjs'), additionalArguments: [`--titan-version=${app.getVersion()}`], sandbox: true, contextIsolation: true, nodeIntegration: false },
   });
   window = next;
   next.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

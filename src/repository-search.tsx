@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import type { Commit, FileHistoryEntry, Repository } from './shared';
+import { ErrorMessage } from './error-message';
 
 const modes = {
   sha: { label: 'Commit SHA', placeholder: 'Full or abbreviated SHA', action: 'Search', shortcut: '1' },
@@ -106,7 +107,7 @@ function SearchForm({ path, mode, onCommit, onFileHistory }: {
         }} />
       <button type="submit" className="open-button" disabled={!term || busy}>{config.action}</button>
     </form>
-    {error && <p className="panel-note error" role="alert">{error}</p>}
+    <ErrorMessage message={error} onDismiss={() => setError('')} />
     {busy && <p className="panel-note" role="status">{mode === 'history' ? 'Loading file history…' : 'Searching commits…'}</p>}
     {commits ? <>
       {commits.length > 0 ? <ul className="search-results" ref={results} aria-label="Commit results">

@@ -716,8 +716,8 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     assert.equal(git('rev-parse', 'HEAD'), current);
     await branch('feature').dragTo(branch('main'));
     await merge.getByRole('button', { name: 'Merge', exact: true }).click();
-    await popup.getByText(/This merge has conflicts/).waitFor();
-    await popup.getByRole('button', { name: 'Close' }).click();
+    await page.getByRole('region', { name: 'Conflict resolver' }).waitFor();
+    assert.equal(await popup.count(), 0);
 
     const local = page.getByRole('complementary', { name: 'Local changes' });
     const files = local.getByRole('region', { name: 'Conflicted files' });
@@ -727,8 +727,9 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     assert.equal(await local.getByRole('button', { name: 'Stage All', exact: true }).isDisabled(), true);
     await branch('feature').click();
     await indicator('3 merge conflicts').click();
-    await resolver.getByRole('region', { name: 'Current version' }).getByText('Current content', { exact: true }).waitFor();
-    await resolver.getByRole('region', { name: 'Incoming version' }).getByText('Incoming content', { exact: true }).waitFor();
+    const merged = resolver.getByRole('region', { name: 'Merged file' });
+    await merged.getByRole('region', { name: 'Current change' }).getByText('Current content', { exact: true }).waitFor();
+    await merged.getByRole('region', { name: 'Incoming change' }).getByText('Incoming content', { exact: true }).waitFor();
     const comparison = resolver.getByRole('separator', { name: 'Resize conflict comparison' }).first();
     await comparison.press('End');
     const resizedComparison = comparison.and(page.locator('[aria-valuenow="75"]'));
@@ -738,10 +739,9 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     assert.equal(git('show', ':both.txt'), 'Incoming content');
     assert.equal(readFileSync(join(repo, 'both.txt'), 'utf8'), 'Incoming content\n');
 
-    const resolvedFile = resolver.getByRole('textbox', { name: 'Resolved file' });
-    await resolvedFile.waitFor();
+    await merged.waitFor();
     await resizedComparison.waitFor();
-    assert.match(await resolvedFile.inputValue(), /^<{10} HEAD/m);
+    assert.doesNotMatch(await resolver.innerText(), /<{10}|={10}|>{10}/);
     await resolver.getByText('3 conflict blocks remaining', { exact: true }).waitFor();
     const saveResolution = resolver.getByRole('button', { name: 'Save and stage resolution' });
     assert.equal(await saveResolution.isDisabled(), true);
@@ -749,13 +749,19 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     await popup.getByText(/Remove the conflict markers/).waitFor();
     await popup.getByRole('button', { name: 'Close' }).click();
     const conflictBlocks = resolver.getByRole('region', { name: /^Conflict at line / });
-    await conflictBlocks.first().getByRole('button', { name: 'Accept current' }).click();
+    await conflictBlocks.nth(0).getByRole('button', { name: 'Accept current' }).click();
     await resolver.getByText('2 conflict blocks remaining', { exact: true }).waitFor();
-    await conflictBlocks.first().getByRole('button', { name: 'Accept incoming' }).click();
+    await conflictBlocks.nth(0).getByRole('region', { name: 'Accepted lines' }).getByText('Current one', { exact: true }).waitFor();
+    await conflictBlocks.nth(1).getByRole('button', { name: 'Accept incoming' }).click();
     await resolver.getByText('1 conflict block remaining', { exact: true }).waitFor();
-    await conflictBlocks.first().getByRole('button', { name: 'Accept both' }).click();
-    await resolver.getByText('No conflict markers in the draft', { exact: true }).waitFor();
-    assert.equal(await resolvedFile.inputValue(), `${separated('Current one', 'Incoming two', 'Current three\nIncoming three')}\n`);
+    // Lines are taken in the order they are picked.
+    await conflictBlocks.nth(2).getByRole('checkbox', { name: 'Add incoming line 1' }).check();
+    await conflictBlocks.nth(2).getByRole('checkbox', { name: 'Add current line 1' }).check();
+    await resolver.getByText('All conflict blocks resolved', { exact: true }).waitFor();
+    await conflictBlocks.nth(2).getByRole('button', { name: 'Done' }).click();
+    await resolver.getByRole('button', { name: 'Edit as text' }).click();
+    const resolvedFile = resolver.getByRole('textbox', { name: 'Resolved file' });
+    assert.equal(await resolvedFile.inputValue(), `${separated('Current one', 'Incoming two', 'Incoming three\nCurrent three')}\n`);
     assert.match(git('ls-files', '--unmerged', '--', 'manual.txt'), /manual\.txt/);
     await resolvedFile.fill(`${resolvedManual}\n`);
     await saveResolution.click();
@@ -775,8 +781,8 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     write('scratch.txt', 'Keep this untracked file');
     await branch('abort-example').dragTo(branch('main'));
     await merge.getByRole('button', { name: 'Merge', exact: true }).click();
-    await popup.getByText(/This merge has conflicts/).waitFor();
-    await popup.getByRole('button', { name: 'Close' }).click();
+    await page.getByRole('region', { name: 'Conflict resolver' }).waitFor();
+    assert.equal(await popup.count(), 0);
     const abort = page.getByRole('dialog', { name: 'Abort merge?' });
     await indicator('Abort merge').click();
     await abort.getByText(/Conflict resolutions and edits/).waitFor();
@@ -800,8 +806,8 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
 
     await branch('abort-example').dragTo(branch('main'));
     await merge.getByRole('button', { name: 'Merge', exact: true }).click();
-    await popup.getByText(/This merge has conflicts/).waitFor();
-    await popup.getByRole('button', { name: 'Close' }).click();
+    await page.getByRole('region', { name: 'Conflict resolver' }).waitFor();
+    assert.equal(await popup.count(), 0);
     await indicator('Abort merge').click();
     await abort.getByRole('button', { name: 'Abort merge', exact: true }).click();
     await abortedNotice.or(popup).waitFor();
@@ -813,8 +819,8 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     async function startSquash() {
       await branch('abort-example').dragTo(branch('main'));
       await merge.getByRole('button', { name: 'Squash merge', exact: true }).click();
-      await popup.getByText(/This merge has conflicts/).waitFor();
-      await popup.getByRole('button', { name: 'Close' }).click();
+      await page.getByRole('region', { name: 'Conflict resolver' }).waitFor();
+      assert.equal(await popup.count(), 0);
     }
     await startSquash();
     await indicator('Abort merge').click();
