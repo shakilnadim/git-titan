@@ -1582,6 +1582,222 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
   }
 });
 
+test('delete multiple branches and nested branch folders', { timeout: 60_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-bulk-branches-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '-b', 'main');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'commit.gpgsign', 'false');
+  git('commit', '--allow-empty', '-m', 'Main commit');
+  const uniqueTip = git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Unique local work').trim();
+  const remote = join(fixture, 'remote.git');
+  git('init', '--bare', '-b', 'main', remote);
+  git('remote', 'add', 'origin', remote);
+  git('push', 'origin', 'main', 'main:refs/heads/cleanup/one', 'main:refs/heads/cleanup/nested/two');
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, repo);
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    const references = page.getByRole('complementary', { name: 'Repository references' });
+    const mainBranch = references.getByRole('button', { name: 'main', exact: true });
+    await mainBranch.waitFor();
+    git('branch', 'bulk/merged');
+    git('branch', 'bulk/nested/merged');
+    git('branch', 'bulk/nested/unmerged', uniqueTip);
+    git('branch', 'bulk-outside');
+    git('branch', 'keep');
+    const bulkFolder = references.getByRole('button', { name: 'bulk', exact: true });
+    await bulkFolder.waitFor({ timeout: 10_000 });
+    await expandFolder(references, 'bulk');
+    await expandFolder(references, 'nested');
+    const branch = (name) => references.getByRole('button', { name, exact: true });
+    const modifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+    await branch('bulk/nested/merged').click();
+    await branch('bulk/merged').click({ modifiers: ['Shift'] });
+    for (const name of ['bulk/nested/merged', 'bulk/nested/unmerged', 'bulk/merged']) {
+      assert.equal(await branch(name).getAttribute('aria-pressed'), 'true');
+    }
+    await branch('bulk-outside').click({ modifiers: [modifier] });
+    await branch('keep').click({ modifiers: [modifier] });
+    assert.equal(await branch('keep').getAttribute('aria-pressed'), 'true');
+    await branch('keep').click({ modifiers: [modifier] });
+    assert.equal(await branch('keep').getAttribute('aria-pressed'), 'false');
+    assert.equal(await mainBranch.isDisabled(), false);
+
+    async function openDeletionMenu(row, action, label) {
+      await app.evaluate(({ Menu }) => {
+        const popup = Menu.prototype.popup;
+        globalThis.branchDeletionMenu = new Promise((resolve) => {
+          Menu.prototype.popup = function () {
+            Menu.prototype.popup = popup;
+            globalThis.pendingBranchDeletionMenu = this;
+            resolve(this.items.map((item) => item.label));
+          };
+        });
+      });
+      await row.click({ button: 'right' });
+      assert.deepEqual(await app.evaluate(() => globalThis.branchDeletionMenu), [label]);
+      assert.equal(await page.getByRole('dialog', { name: 'Delete selected branches?' }).count(), 0);
+      await app.evaluate((_electron, id) => globalThis.pendingBranchDeletionMenu.getMenuItemById(id).click(), action);
+    }
+
+    await openDeletionMenu(branch('bulk/nested/unmerged'), 'delete-branches', 'Delete branches…');
+    const bulkDialog = page.getByRole('dialog', { name: 'Delete selected branches?' });
+    await bulkDialog.getByText('bulk/nested/unmerged (local)', { exact: true }).waitFor();
+    await bulkDialog.getByRole('button', { name: 'Delete 4 branches' }).click();
+    const bulkForce = page.getByRole('dialog', { name: 'Force delete branches?' });
+    await bulkForce.getByText('bulk/nested/unmerged (local)', { exact: true }).waitFor();
+    assert.equal(git('branch', '--list', 'bulk/merged', 'bulk/nested/merged', 'bulk-outside'), '');
+    assert.equal(git('rev-parse', 'refs/heads/bulk/nested/unmerged').trim(), uniqueTip);
+    await bulkForce.getByRole('button', { name: 'Force delete 1 branch' }).click();
+    await bulkFolder.waitFor({ state: 'hidden' });
+    assert.equal(git('branch', '--list', 'bulk/*'), '');
+    assert.equal(git('branch', '--show-current').trim(), 'main');
+    assert.match(git('branch', '--list', 'keep'), /keep/);
+
+    await expandFolder(references, 'origin');
+    const cleanupFolder = references.getByRole('button', { name: 'cleanup', exact: true });
+    await openDeletionMenu(cleanupFolder, 'delete-branch-directory', 'Delete directory…');
+    await bulkDialog.getByText('cleanup/nested/two (remote: origin)', { exact: true }).waitFor();
+    await bulkDialog.getByRole('button', { name: 'Delete 2 branches' }).click();
+    await cleanupFolder.waitFor({ state: 'hidden' });
+    assert.equal(git('ls-remote', '--heads', 'origin', 'refs/heads/cleanup/*'), '');
+    assert.match(git('ls-remote', '--heads', 'origin', 'refs/heads/main'), /refs\/heads\/main/);
+
+    git('switch', '-c', 'local-folder/current');
+    git('branch', 'local-folder/other');
+    git('branch', 'local-folder/nested/deep');
+    const localFolder = references.getByRole('button', { name: 'local-folder', exact: true });
+    await localFolder.waitFor({ timeout: 10_000 });
+    await openDeletionMenu(localFolder, 'delete-branch-directory', 'Delete directory…');
+    await bulkDialog.getByText('local-folder/nested/deep (local)', { exact: true }).waitFor();
+    assert.equal(await bulkDialog.getByText('local-folder/current (local)', { exact: true }).count(), 0);
+    await bulkDialog.getByRole('button', { name: 'Delete 2 branches' }).click();
+    await bulkDialog.waitFor({ state: 'hidden' });
+    await expandFolder(references, 'local-folder');
+    await branch('local-folder/other').waitFor({ state: 'hidden' });
+    assert.match(git('branch', '--list', 'local-folder/*'), /local-folder\/current/);
+    assert.equal(git('branch', '--list', 'local-folder/other', 'local-folder/nested/deep'), '');
+    assert.equal(git('branch', '--show-current').trim(), 'local-folder/current');
+  } finally {
+    await app.close();
+  }
+});
+
+test('refresh remote branches only while focused or on manual fetch', { timeout: 80_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-auto-fetch-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  const remote = join(fixture, 'remote.git');
+  const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git(fixture, 'init', '-b', 'main', repo);
+  git(fixture, 'init', '--bare', '-b', 'main', remote);
+  git(repo, 'config', 'user.name', 'Titan Test');
+  git(repo, 'config', 'user.email', 'titan@example.test');
+  git(repo, 'config', 'commit.gpgsign', 'false');
+  git(repo, 'commit', '--allow-empty', '-m', 'Initial commit');
+  const head = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'remote', 'add', 'origin', remote);
+  git(repo, 'push', '-u', 'origin', 'main');
+  git(repo, 'tag', 'local-only');
+  git(repo, 'config', '--add', 'remote.origin.fetch', '+refs/tags/*:refs/tags/*');
+  git(repo, 'config', '--add', 'remote.origin.fetch', '^refs/heads/private/*');
+  git(repo, 'config', '--add', 'remote.origin.fetch', '+refs/heads/server-initial:refs/remotes/origin/initial-alias');
+  git(remote, 'update-ref', 'refs/heads/server-initial', head);
+  git(remote, 'update-ref', 'refs/heads/private/excluded', head);
+  const fetchHead = join(repo, '.git', 'FETCH_HEAD');
+  writeFileSync(fetchHead, 'original fetch head\n');
+  const dirty = join(repo, 'untracked.txt');
+  writeFileSync(dirty, 'Uncommitted work\n');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());
+    await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, repo);
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    const references = page.getByRole('complementary', { name: 'Repository references' });
+    await expandFolder(references, 'origin', 10_000);
+    const initial = references.getByRole('button', { name: 'origin/server-initial', exact: true });
+    await initial.waitFor({ timeout: 12_000 });
+    const alias = references.getByRole('button', { name: 'origin/initial-alias', exact: true });
+    await alias.waitFor();
+    assert.equal(git(repo, 'rev-parse', 'refs/remotes/origin/server-initial'), head);
+
+    await app.evaluate(({ BrowserWindow }) => {
+      globalThis.repositoryWindow = BrowserWindow.getAllWindows()[0];
+      globalThis.focusTestWindow = new BrowserWindow({ width: 200, height: 120, show: false });
+      return new Promise((resolve) => {
+        globalThis.focusTestWindow.once('focus', () => resolve());
+        globalThis.focusTestWindow.show();
+      });
+    });
+    assert.equal(await app.evaluate(() => globalThis.repositoryWindow.isFocused()), false);
+    const tip = git(remote, '-c', 'user.name=Titan Test', '-c', 'user.email=titan@example.test',
+      'commit-tree', `${head}^{tree}`, '-p', head, '-m', 'New remote work');
+    git(remote, 'update-ref', 'refs/heads/server-new', tip);
+    git(remote, 'update-ref', '-d', 'refs/heads/server-initial');
+    await new Promise((resolve) => setTimeout(resolve, 33_000));
+    assert.equal(await app.evaluate(() => globalThis.repositoryWindow.isFocused()), false);
+    assert.equal(git(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/server-new'), '');
+    assert.equal(git(repo, 'rev-parse', 'refs/remotes/origin/server-initial'), head);
+
+    await app.evaluate(() => {
+      globalThis.focusTestWindow.destroy();
+      globalThis.repositoryWindow.focus();
+    });
+    await references.getByRole('button', { name: 'origin/server-new', exact: true }).waitFor({ timeout: 10_000 });
+    await initial.waitFor({ state: 'hidden' });
+    await alias.waitFor({ state: 'hidden' });
+    assert.equal(git(repo, 'rev-parse', 'refs/remotes/origin/server-new'), tip);
+    assert.equal(git(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/server-initial', 'refs/remotes/origin/private'), '');
+    assert.equal(git(repo, 'rev-parse', 'HEAD'), head);
+    assert.equal(git(repo, 'rev-parse', 'refs/tags/local-only'), head);
+    assert.equal(readFileSync(fetchHead, 'utf8'), 'original fetch head\n');
+    assert.equal(readFileSync(dirty, 'utf8'), 'Uncommitted work\n');
+    await page.getByRole('button', { name: /New remote work/ }).waitFor();
+
+    const remoteSection = references.locator('summary').filter({ hasText: 'Remote branches' });
+    async function requestFetch() {
+      await app.evaluate(({ Menu }) => {
+        const popup = Menu.prototype.popup;
+        globalThis.remoteBranchesMenu = new Promise((resolve) => {
+          Menu.prototype.popup = function () {
+            Menu.prototype.popup = popup;
+            const fetch = this.getMenuItemById('fetch-remote-branches');
+            resolve({ labels: this.items.map(({ label }) => label), enabled: fetch.enabled });
+            fetch.click();
+          };
+        });
+      });
+      await remoteSection.click({ button: 'right' });
+      assert.deepEqual(await app.evaluate(() => globalThis.remoteBranchesMenu), { labels: ['Fetch'], enabled: true });
+    }
+
+    git(remote, 'update-ref', 'refs/heads/manual-refresh', tip);
+    git(remote, 'update-ref', '-d', 'refs/heads/server-new');
+    await requestFetch();
+    await page.getByRole('status').filter({ hasText: 'Fetch complete.' }).waitFor({ timeout: 10_000 });
+    await references.getByRole('button', { name: 'origin/manual-refresh', exact: true }).waitFor();
+    await references.getByRole('button', { name: 'origin/server-new', exact: true }).waitFor({ state: 'hidden' });
+
+    git(repo, 'remote', 'add', 'unavailable', join(fixture, 'missing.git'));
+    git(remote, 'update-ref', 'refs/heads/partial-fetch', tip);
+    await requestFetch();
+    const fetchError = page.getByRole('alertdialog', { name: 'Git error' });
+    await fetchError.getByText(/unavailable:/).waitFor({ timeout: 10_000 });
+    await fetchError.getByRole('button', { name: 'Close' }).click();
+    await references.getByRole('button', { name: 'origin/partial-fetch', exact: true }).waitFor();
+  } finally {
+    await app.close();
+  }
+});
+
 test('publish, push, pull, check out and delete branches through local Git remotes', { timeout: 60_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-sync-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
@@ -2728,7 +2944,8 @@ test('force push with lease after editing a pushed commit message', { timeout: 4
       await dialog.getByRole('textbox', { name: 'Commit message' }).fill(text);
       await dialog.getByRole('button', { name: 'Save' }).click();
       await dialog.waitFor({ state: 'hidden' });
-      await page.waitForFunction((old) => document.querySelector('.commit-row[aria-pressed="true"]')?.getAttribute('data-commit-id') !== old, head);
+      await page.locator('.commit-row[aria-pressed="true"]').filter({ hasText: text }).waitFor();
+      assert.notEqual(await page.locator('.commit-row[aria-pressed="true"]').getAttribute('data-commit-id'), head);
       assert.equal(run(repo, 'log', '-1', '--format=%s'), text);
     }
 

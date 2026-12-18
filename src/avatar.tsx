@@ -2,7 +2,7 @@ import { useEffect, useState, type CSSProperties } from 'react';
 
 // Author pictures by repository and email. Requests made in the same moment go to the main process together.
 const images = new Map<string, string | null>();
-const waiting = new Map<string, ((image: string | null) => void)[]>();
+const waiting = new Map<string, ((image: string | null | undefined) => void)[]>();
 const queued = new Map<string, Set<string>>();
 const watchers = new Map<string, Set<(image: string) => void>>();
 let flushTimer: number | undefined;
@@ -32,11 +32,11 @@ function flush() {
     const list = [...emails];
     for (let index = 0; index < list.length; index += 100) {
       const batch = list.slice(index, index + 100);
-      const settle = (found: Record<string, string | null>) => {
+      const settle = (found: Record<string, string | null | undefined>) => {
         for (const email of batch) {
           const key = cacheKey(repository, email);
-          const image = found[email] ?? null;
-          images.set(key, image);
+          const image = found[email];
+          if (image !== undefined) images.set(key, image);
           for (const resolve of waiting.get(key) ?? []) resolve(image);
           waiting.delete(key);
         }
@@ -48,7 +48,7 @@ function flush() {
 
 function requestAvatar(repository: string, email: string) {
   const key = cacheKey(repository, email);
-  return new Promise<string | null>((resolve) => {
+  return new Promise<string | null | undefined>((resolve) => {
     const list = waiting.get(key);
     if (list) return void list.push(resolve);
     waiting.set(key, [resolve]);
@@ -92,8 +92,18 @@ export function Avatar({ repository, name, email, large = false }: { repository:
     if (images.has(key)) return setImage(images.get(key));
     setImage(undefined);
     let active = true;
-    void requestAvatar(repository, email.toLowerCase()).then((found) => { if (active) setImage(found); });
-    return () => { active = false; };
+    let retryTimer: number | undefined;
+    const load = async () => {
+      const found = images.has(key) ? images.get(key) : await requestAvatar(repository, email.toLowerCase());
+      if (!active) return;
+      setImage(found);
+      if (found === undefined) retryTimer = window.setTimeout(load, 60_000);
+    };
+    void load();
+    return () => {
+      active = false;
+      window.clearTimeout(retryTimer);
+    };
   }, [key, repository, email]);
 
   return <span className={`avatar${large ? ' large' : ''}`} aria-hidden="true"

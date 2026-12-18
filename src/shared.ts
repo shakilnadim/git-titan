@@ -60,6 +60,9 @@ export type SoloTarget = { kind: 'branch' | 'remote'; name: string };
 export type SoloHistory = { commits: Commit[]; hasOlderCommits: boolean };
 export type BranchStart = { kind: 'commit' | 'branch' | 'remote'; name: string };
 export type RemoteBranchTarget = { trackingName: string; remote: string; ref: string; id: string };
+export type BranchDeletion = { kind: 'branch'; name: string; id: string; force: boolean } | { kind: 'remote'; target: RemoteBranchTarget };
+export type BulkBranchMenuTarget = { kind: 'selection'; refs: Ref[] } | { kind: 'folder'; section: 'branch' | 'remote'; path: string };
+export type BranchDeletionResult = RepositoryUpdate & { deleted: number; unmerged: string[]; errors: string[] };
 export type CommitAgent = 'codex' | 'claude' | 'copilot';
 export type CommitDraft = { title: string; description: string };
 export type StashEntry = { selector: string; id: string; summary: string; base: string; date: string };
@@ -108,8 +111,8 @@ export type Titan = {
   commitOperation: (repository: string, action: CommitOperationAction) => Promise<RepositoryUpdate & { error?: string }>;
   onCreateTag: (listener: (repository: string, id: string) => void) => () => void;
   createTag: (repository: string, id: string, name: string, message?: string) => Promise<RepositoryUpdate>;
-  // Author pictures by email: a data URL, or null when there is none.
-  avatars: (repository: string, emails: string[]) => Promise<Record<string, string | null>>;
+  // Author pictures by email: a data URL, null when there is none, or undefined on a recoverable failure.
+  avatars: (repository: string, emails: string[]) => Promise<Record<string, string | null | undefined>>;
   // A background check found a new picture for this author.
   onAvatarChange: (listener: (email: string, image: string) => void) => () => void;
   onEditCommitMessage: (listener: (repository: string, id: string) => void) => () => void;
@@ -145,15 +148,21 @@ export type Titan = {
   switchBranch: (repository: string, branch: string, create: boolean, start?: BranchStart) => Promise<RepositoryUpdate>;
   onCreateBranchFrom: (listener: (repository: string, start: BranchStart) => void) => () => void;
   branchMenu: (repository: string, branch: string, kind: 'branch' | 'remote', soloed: boolean) => Promise<void>;
+  bulkBranchMenu: (repository: string, target: BulkBranchMenuTarget) => Promise<void>;
+  remoteBranchesMenu: (repository: string) => Promise<void>;
+  onFetchRemoteBranches: (listener: (repository: string) => void) => () => void;
+  fetchRemoteBranches: (repository: string) => Promise<RepositoryUpdate & { errors: string[] }>;
   soloHistory: (repository: string, branch: string, kind: 'branch' | 'remote') => Promise<SoloHistory>;
   onSolo: (listener: (repository: string, target?: SoloTarget) => void) => () => void;
   onRenameBranch: (listener: (repository: string, branch: string) => void) => () => void;
   onDeleteBranch: (listener: (repository: string, branch: string, kind: 'branch' | 'remote') => void) => () => void;
+  onDeleteBranches: (listener: (repository: string, refs: Ref[]) => void) => () => void;
   onCheckoutRemoteBranch: (listener: (repository: string, branch: string) => void) => () => void;
   checkoutRemoteBranch: (repository: string, branch: string) => Promise<RepositoryUpdate & { branch: string; created: boolean }>;
   deleteLocalBranch: (repository: string, branch: string, expectedId: string, force: boolean) => Promise<RepositoryUpdate | { unmerged: true }>;
   remoteBranchTarget: (repository: string, branch: string) => Promise<RemoteBranchTarget>;
   deleteRemoteBranch: (repository: string, target: RemoteBranchTarget) => Promise<RepositoryUpdate>;
+  deleteBranches: (repository: string, branches: BranchDeletion[]) => Promise<BranchDeletionResult>;
   renameBranch: (repository: string, branch: string, newName: string) => Promise<RepositoryUpdate>;
   mergeBranches: (repository: string, source: string, destination: string, expectedBranch: string, squash?: boolean) => Promise<RepositoryUpdate & { error?: string }>;
   abortMerge: (repository: string, expected: string, squash?: boolean) => Promise<RepositoryUpdate>;

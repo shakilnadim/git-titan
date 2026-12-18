@@ -8,6 +8,8 @@ To draft a commit message, choose Codex, Claude Code, or GitHub Copilot and sele
 
 Use **Open repository** to add a tab. Git Titan remembers the open tabs, their order, and the active tab when you restart it.
 
+Git Titan shows GitHub author profile pictures in the commit history and details. For private GitHub repositories, install the GitHub CLI and sign in with `gh auth login` using an account that can access the repository. Public repositories can load pictures without signing in.
+
 On Windows, choose **Open WSL repository** to browse from your default distro’s home folder. Git Titan uses Git from the distro for repositories on `\\wsl.localhost\` and `\\wsl$\`, including folders opened with the standard picker. Install Git in the distro if needed.
 
 The toolbar below the repository tabs contains **Pull**, **Push**, **Stash**, and **New branch**. Use **New branch** to create and switch to a branch from the current checkout. Double-click a local branch to switch to it. Double-click a remote branch, or right-click it and choose **Check out branch**, to create a local branch with the same name that tracks it. If that local branch already tracks the remote branch, Git Titan switches to it instead. Right-click a branch to copy its name or rename it if it is local.

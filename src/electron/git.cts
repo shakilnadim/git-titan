@@ -17,18 +17,24 @@ const logOptions = ['--no-show-signature', '--no-notes', '--no-decorate', '--enc
 
 async function git(folder: string, args: string[], options: {
   onExitOne?: 'empty' | 'diff' | 'missing'; input?: string | Buffer; timeout?: number; network?: boolean; literalPathspecs?: boolean;
-  locale?: 'C'; encoding?: 'latin1';
+  locale?: 'C'; encoding?: 'latin1'; background?: boolean;
 } = {}) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
     !/^GIT_/i.test(key) || (options.network && /^GIT_(?:ASKPASS|SSH|SSH_COMMAND|SSH_VARIANT)$/i.test(key)),
   ));
   if (options.network) env.GIT_TERMINAL_PROMPT = '0';
+  if (options.background) {
+    env.GIT_ASKPASS = '';
+    env.SSH_ASKPASS_REQUIRE = 'never';
+    env.GCM_INTERACTIVE = 'Never';
+  }
   if (options.locale) env.LC_ALL = options.locale;
   const wsl = wslLocation(folder);
   try {
     const pathspecFlags = options.literalPathspecs === false ? [] : ['--literal-pathspecs'];
     const gitArgs = ['--no-pager', '--no-optional-locks', ...pathspecFlags, '-c', 'core.fsmonitor=false', '-C', wsl?.path ?? folder, ...args];
     const command = wsl ? wslCommand(wsl.distro, ['env', 'GIT_TERMINAL_PROMPT=0',
+      ...(options.background ? ['GIT_ASKPASS=', 'SSH_ASKPASS_REQUIRE=never', 'GCM_INTERACTIVE=Never'] : []),
       ...(options.locale ? [`LC_ALL=${options.locale}`] : []), 'git', ...gitArgs]) : gitArgs;
     const gitProcess = exec(wsl ? 'wsl.exe' : 'git', command, {
       env, windowsHide: true, maxBuffer: 8 * 1024 * 1024, timeout: options.timeout ?? 20_000,
@@ -220,6 +226,52 @@ export async function refreshRepository(repo: Repository): Promise<Repository | 
   if (isDeepStrictEqual(state, { head, branch, refs, remotes, upstream })) return;
   if (await repositoryRoot(path) !== path) throw new Error('The repository root has changed.');
   return loadHistory(path, state);
+}
+
+export async function fetchRemoteBranches(repo: Repository, manual = false): Promise<string[]> {
+  const { path, refs } = repo;
+  const remotes = manual ? (await git(path, ['remote'])).split(/\r?\n/).filter(Boolean) : repo.remotes;
+  const results = await Promise.allSettled(remotes.map(async (remote) => {
+    const [configured, skip] = await Promise.all([
+      git(path, ['config', '--get-all', `remote.${remote}.fetch`], { onExitOne: 'empty' }),
+      git(path, ['config', '--type=bool', '--get', `remote.${remote}.skipFetchAll`], { onExitOne: 'empty' }),
+    ]);
+    if (skip.trim() === 'true') return;
+    const refspecs = configured.trimEnd().split(/\r?\n/);
+    const exclusions = refspecs.filter((spec) => spec.startsWith('^'));
+    const branches = refspecs.flatMap((spec) => {
+      const [source, destination] = spec.replace(/^\+/, '').split(':');
+      if (!source.startsWith('refs/heads/') || !destination?.startsWith('refs/remotes/')) return [];
+      if (!source.includes('*') && exclusions.some((excluded) => matchRefPattern(excluded.slice(1), source) !== undefined)) return [];
+      return [{ spec, source, destination }];
+    });
+    if (!branches.length) return;
+    const network = { network: true, background: !manual, timeout: manual ? 120_000 : 15_000 };
+    const noninteractive = manual ? [] : ['-c', 'credential.interactive=false', '-c', 'core.askPass='];
+    const exact = branches.filter(({ source }) => !source.includes('*'));
+    // Git fails the entire fetch if an explicitly named remote branch no longer exists.
+    const advertised = exact.length ? await git(path, [
+      ...noninteractive, 'ls-remote', '--heads', '--', remote, ...exact.map(({ source }) => source),
+    ], network) : '';
+    const existing = new Set(advertised.trimEnd().split(/\r?\n/).map((line) => line.split('\t')[1]));
+    const missing = exact.filter(({ source }) => !existing.has(source));
+    const active = branches.filter((mapping) => !missing.includes(mapping));
+    // Honor configured branch mappings without fetching or pruning local branches and tags.
+    if (active.length) await git(path, [
+      ...noninteractive,
+      'fetch', '--atomic', '--prune', '--no-prune-tags', '--no-tags', '--no-write-fetch-head',
+      '--no-recurse-submodules', '--no-auto-maintenance', '--no-write-commit-graph', '--refmap=', '--', remote,
+      ...active.map(({ spec }) => spec), ...exclusions,
+    ], network);
+    for (const { destination } of missing) {
+      if (active.some((mapping) => matchRefPattern(mapping.destination, destination) !== undefined)) continue;
+      const previous = refs.find((ref) => ref.kind === 'remote' && `refs/remotes/${ref.name}` === destination);
+      if (previous) await git(path, ['update-ref', '--no-deref', '-d', destination, previous.id]);
+    }
+  }));
+  return results.flatMap((result, index) => result.status === 'rejected'
+    ? [`${remotes[index]}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`]
+    : []);
 }
 
 async function githubRemoteSlug(folder: string, remoteUrl: string) {

@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { BranchStart, ChangeGroup, CommandEntry, CommitOperation, ResetMode, SoloTarget, Titan } from '../shared.js';
+import type { BranchStart, ChangeGroup, CommandEntry, CommitOperation, Ref, ResetMode, SoloTarget, Titan } from '../shared.js';
 
 const titan: Titan = {
   isMac: process.platform === 'darwin',
@@ -92,6 +92,14 @@ const titan: Titan = {
     return () => { ipcRenderer.off('repo:create-branch-requested', handle); };
   },
   branchMenu: (path, branch, kind, soloed) => ipcRenderer.invoke('repo:branch-menu', path, branch, kind, soloed),
+  bulkBranchMenu: (path, target) => ipcRenderer.invoke('repo:bulk-branch-menu', path, target),
+  remoteBranchesMenu: (path) => ipcRenderer.invoke('repo:remote-branches-menu', path),
+  onFetchRemoteBranches: (listener) => {
+    const handle = (_event: unknown, path: string) => listener(path);
+    ipcRenderer.on('repo:fetch-remote-branches-requested', handle);
+    return () => { ipcRenderer.off('repo:fetch-remote-branches-requested', handle); };
+  },
+  fetchRemoteBranches: (path) => ipcRenderer.invoke('repo:fetch-remote-branches', path),
   soloHistory: (path, branch, kind) => ipcRenderer.invoke('repo:solo-history', path, branch, kind),
   onSolo: (listener) => {
     const handle = (_event: unknown, path: string, target?: SoloTarget) => listener(path, target);
@@ -108,6 +116,11 @@ const titan: Titan = {
     ipcRenderer.on('repo:branch-delete-requested', handle);
     return () => { ipcRenderer.off('repo:branch-delete-requested', handle); };
   },
+  onDeleteBranches: (listener) => {
+    const handle = (_event: unknown, path: string, refs: Ref[]) => listener(path, refs);
+    ipcRenderer.on('repo:branches-delete-requested', handle);
+    return () => { ipcRenderer.off('repo:branches-delete-requested', handle); };
+  },
   onCheckoutRemoteBranch: (listener) => {
     const handle = (_event: unknown, path: string, branch: string) => listener(path, branch);
     ipcRenderer.on('repo:checkout-remote-requested', handle);
@@ -117,6 +130,7 @@ const titan: Titan = {
   deleteLocalBranch: (path, branch, id, force) => ipcRenderer.invoke('repo:delete-local-branch', path, branch, id, force),
   remoteBranchTarget: (path, branch) => ipcRenderer.invoke('repo:remote-branch-target', path, branch),
   deleteRemoteBranch: (path, target) => ipcRenderer.invoke('repo:delete-remote-branch', path, target),
+  deleteBranches: (path, branches) => ipcRenderer.invoke('repo:delete-branches', path, branches),
   renameBranch: (path, branch, newName) => ipcRenderer.invoke('repo:rename-branch', path, branch, newName),
   mergeBranches: (path, source, destination, expectedBranch, squash) => ipcRenderer.invoke('repo:merge-branches', path, source, destination, expectedBranch, squash),
   abortMerge: (path, expected, squash) => ipcRenderer.invoke('repo:abort-merge', path, expected, squash),

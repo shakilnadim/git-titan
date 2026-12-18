@@ -8,7 +8,7 @@ import { hunkHeader, parseTextHunks } from './diff-hunks';
 import { laneWidth, layoutGraph, rowHeight, type EdgePath, type GraphRow } from './graph';
 import { HistoryColumns, PaneDivider, PaneLayoutProvider, ResizableList } from './pane-layout';
 import { RepositorySearch, searchModeFromShortcut, type SearchMode } from './repository-search';
-import type { BranchStart, ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, CommitOperation, CommitOperationAction, ConflictDetails, ConflictResolution, DiscardAllTarget, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, RemoteBranchTarget, Repository, RepositoryUpdate, ResetMode, SoloHistory, SoloTarget, StashAction, StashDetails, StashEntry, StashGroup, TabSession, TextDiffHunk } from './shared';
+import type { BranchDeletion, BranchStart, BulkBranchMenuTarget, ChangedFile, ChangeGroup, Commit, CommitAgent, CommitDetails, CommitOperation, CommitOperationAction, ConflictDetails, ConflictResolution, DiscardAllTarget, DiscardFileTarget, DiscardHunkTarget, FileDiff, FileHistoryEntry, LocalChanges, LocalLineStats, PendingCommitOperation, PullRequestSource, Ref, RemoteAction, Repository, RepositoryUpdate, ResetMode, SoloHistory, SoloTarget, StashAction, StashDetails, StashEntry, StashGroup, TabSession, TextDiffHunk } from './shared';
 import './style.css';
 
 const colors = ['#96d8a2', '#87b8f5', '#d4a4fa', '#efb479', '#70cecb', '#ec91a8'];
@@ -35,7 +35,6 @@ type StashControls = {
 type SyncStatus = { branch: string; running?: RemoteAction; error?: string; forcePushLease?: string };
 type RepositoryForm = { mode: 'create'; name: string; start?: BranchStart } | { mode: 'rename'; oldName: string; name: string };
 type BranchMerge = { source: string; destination: string; currentBranch: string };
-type BranchDeletion = { kind: 'branch'; name: string; id: string; force: boolean } | { kind: 'remote'; target: RemoteBranchTarget };
 type HistoryBadge = { kind: 'tag'; name: string } | { kind: 'branch'; name: string; local: boolean; remotes: string[] };
 type PendingAbort = { expected: string; squash: boolean };
 const branchDragType = 'application/x-git-titan-branch';
@@ -444,8 +443,12 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
   const form = actionForm;
   const branchName = form?.name ?? '';
   const [busy, setBusy] = useState(false);
+  const [fetchingRemoteBranches, setFetchingRemoteBranches] = useState(false);
   const [merge, setMerge] = useState<BranchMerge>();
   const [branchToDelete, setBranchToDelete] = useState<BranchDeletion>();
+  const [branchSelection, setBranchSelection] = useState<Set<string>>();
+  const branchAnchor = useRef<string | undefined>(undefined);
+  const [bulkDeletion, setBulkDeletion] = useState<BranchDeletion[]>();
   const [dropTarget, setDropTarget] = useState<string>();
   const [branchSearch, setBranchSearch] = useState('');
   const [openSections, setOpenSections] = useState(() => ({
@@ -460,6 +463,106 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
   const available = new Set(repo.commits.map(({ id }) => id));
   const query = branchSearch.trim().toLowerCase();
   const groups = [{ label: 'Local branches', kind: 'branch' }, { label: 'Remote branches', kind: 'remote' }, { label: 'Tags', kind: 'tag' }] as const;
+  const branchKey = (ref: Ref) => `${ref.kind}:${ref.name}:${ref.id}`;
+  const deletableBranches = repo.refs.filter((ref) => ref.kind === 'remote' || (ref.kind === 'branch' && ref.name !== repo.branch));
+  const selectedKeys = branchSelection ?? new Set(selectedBranch ? [branchKey(selectedBranch)] : []);
+  const selectedBranches = deletableBranches.filter((ref) => selectedKeys.has(branchKey(ref)));
+
+  function visibleBranchOrder() {
+    function visibleRefs(folder: RefFolder, kind: 'branch' | 'remote'): Ref[] {
+      return [
+        ...folder.folders.flatMap((child) => query || expandedFolders.has(`${kind}:${child.path}`) ? visibleRefs(child, kind) : []),
+        ...folder.refs,
+      ];
+    }
+    return (['branch', 'remote'] as const).flatMap((kind) => openSections[kind] || query
+      ? visibleRefs(buildRefTree(repo.refs.filter((ref) => ref.kind === kind && ref.name.toLowerCase().includes(query))), kind)
+      : []);
+  }
+
+  function selectBranches(ref: Ref, event: MouseEvent) {
+    const key = branchKey(ref);
+    const additive = event.ctrlKey || event.metaKey;
+    const next = new Set(additive ? selectedBranches.map(branchKey) : []);
+    if (event.shiftKey) {
+      const ordered = visibleBranchOrder();
+      const anchor = branchAnchor.current ?? (selectedBranch && branchKey(selectedBranch));
+      const start = ordered.findIndex((entry) => branchKey(entry) === anchor);
+      const end = ordered.findIndex((entry) => branchKey(entry) === key);
+      const range = start === -1 || end === -1 ? [ref] : ordered.slice(Math.min(start, end), Math.max(start, end) + 1);
+      for (const entry of range) {
+        if (entry.kind !== 'branch' || entry.name !== repo.branch) next.add(branchKey(entry));
+      }
+      if (start === -1) branchAnchor.current = key;
+    } else {
+      if (ref.kind !== 'branch' || ref.name !== repo.branch) {
+        if (!next.delete(key)) next.add(key);
+      }
+      branchAnchor.current = key;
+    }
+    setBranchSelection(next);
+  }
+
+  function clearBranchSelection() {
+    setBranchSelection(undefined);
+    branchAnchor.current = undefined;
+  }
+
+  async function prepareBulkDeletion(refs: Ref[]) {
+    if (busy || !refs.length) return;
+    setBusy(true);
+    try {
+      const targets: BranchDeletion[] = [];
+      for (const ref of refs) {
+        if (ref.kind === 'branch') {
+          targets.push({ kind: 'branch', name: ref.name, id: ref.id, force: false });
+        } else if (ref.kind === 'remote') {
+          const target = await window.titan.remoteBranchTarget(repo.path, ref.name);
+          if (target.id !== ref.id) throw new Error(`${ref.name} changed. Review your selection before deleting.`);
+          targets.push({ kind: 'remote', target });
+        }
+      }
+      setBulkDeletion(targets);
+    } catch (reason) {
+      onError(message(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => window.titan.onDeleteBranches((path, refs) => {
+    if (path !== repo.path || busy) return;
+    if (!refs.every((ref) => deletableBranches.some((entry) => branchKey(entry) === branchKey(ref)))) {
+      onError('A selected branch changed. Review your selection before deleting.');
+      return;
+    }
+    void prepareBulkDeletion(refs);
+  }));
+
+  async function confirmBulkDeletion(branches: BranchDeletion[]) {
+    setBulkDeletion(undefined);
+    setBusy(true);
+    try {
+      const result = await window.titan.deleteBranches(repo.path, branches);
+      if ('repo' in result) onBranchChanged(result.repo, false);
+      clearBranchSelection();
+      if (result.deleted) onSuccess(`Deleted ${result.deleted} ${result.deleted === 1 ? 'branch' : 'branches'}.`);
+      if ('repo' in result && result.unmerged.length) {
+        setBulkDeletion(branches.flatMap((branch) => branch.kind === 'branch' && result.unmerged.includes(branch.name)
+          ? [{ ...branch, force: true }] : []));
+      }
+      const errors = [...result.errors];
+      if ('refreshError' in result) {
+        errors.push(`Could not refresh references. Reopen the repository.\n${result.refreshError}`);
+        if (result.unmerged.length) errors.push(`Unmerged branches still requiring force deletion: ${result.unmerged.join(', ')}.`);
+      }
+      if (errors.length) onError(errors.join('\n'));
+    } catch (reason) {
+      onError(message(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useLayoutEffect(() => {
     if (openSections.branch && !query) {
@@ -574,6 +677,49 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
     }
   }
 
+  async function openBulkBranchMenu(event: MouseEvent, target: BulkBranchMenuTarget) {
+    event.preventDefault();
+    if (busy) return;
+    try {
+      await window.titan.bulkBranchMenu(repo.path, target);
+    } catch (reason) {
+      onError(message(reason));
+    }
+  }
+
+  async function openRemoteBranchesMenu(event: MouseEvent) {
+    event.preventDefault();
+    if (busy) return;
+    try {
+      await window.titan.remoteBranchesMenu(repo.path);
+    } catch (reason) {
+      onError(message(reason));
+    }
+  }
+
+  async function fetchRemoteBranches() {
+    if (busy) return;
+    setBusy(true);
+    setFetchingRemoteBranches(true);
+    try {
+      const result = await window.titan.fetchRemoteBranches(repo.path);
+      if ('repo' in result) onBranchChanged(result.repo, false);
+      const errors = [...result.errors];
+      if ('refreshError' in result) errors.push(`Could not refresh references.\n${result.refreshError}`);
+      if (errors.length) onError(errors.join('\n'));
+      else onSuccess('Fetch complete.');
+    } catch (reason) {
+      onError(message(reason));
+    } finally {
+      setFetchingRemoteBranches(false);
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => window.titan.onFetchRemoteBranches((path) => {
+    if (path === repo.path) void fetchRemoteBranches();
+  }));
+
   function submitBranch() {
     const name = branchName.trim();
     if (!name || !form) return;
@@ -613,17 +759,17 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
         const local = ref.kind === 'branch';
         const branch = ref.kind !== 'tag';
         const current = local && ref.name === repo.branch;
-        const pressed = !current && selectedBranch?.kind === ref.kind && selectedBranch.name === ref.name && selectedBranch.id === ref.id;
+        const checked = branch && !current && selectedKeys.has(branchKey(ref));
         const visible = available.has(ref.id);
         const soloed = branch && solo?.kind === ref.kind && solo.name === ref.name;
         return <button className={soloed ? 'reference soloed' : 'reference'} key={ref.name} style={depth ? { paddingLeft: 13 + depth * 14 } : undefined}
           aria-label={ref.name} ref={current ? currentBranchButton : undefined} type="button" data-merge-target={local && dropTarget === ref.name ? '' : undefined}
-          disabled={local ? busy : !branch && !visible} aria-current={(current || (!branch && ref.id === selected)) ? 'true' : undefined}
-          aria-pressed={branch && !current ? pressed : undefined}
+          disabled={branch ? busy : !visible} aria-current={(current || (!branch && ref.id === selected)) ? 'true' : undefined}
+          aria-pressed={branch && !current ? checked : undefined}
           title={local ? `${ref.name} · ${current ? 'Current branch' : 'Double-click or press Enter to switch'} · Drag onto a local branch to merge`
             : branch ? `${ref.name} · Double-click or press Enter to check out${visible ? '' : ' · Outside the loaded history'}`
               : visible ? ref.name : `${ref.name} is outside the loaded history`}
-          draggable={local && !busy}
+          draggable={local && !busy && !(checked && selectedBranches.length > 1)}
           onDragStart={local ? (event) => {
             dragSource.current = ref.name;
             event.dataTransfer.effectAllowed = 'move';
@@ -648,13 +794,32 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
             endBranchDrag();
           } : undefined}
           onClick={(event) => {
+            if (branch && (event.ctrlKey || event.metaKey || event.shiftKey)) {
+              selectBranches(ref, event);
+              return;
+            }
+            clearBranchSelection();
+            if (branch) branchAnchor.current = branchKey(ref);
             if (local && event.detail === 0 && !current) void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch');
             else if (ref.kind === 'remote' && event.detail === 0) void checkoutRemoteBranch(ref.name);
             else onSelect(ref, visible);
           }}
-          onDoubleClick={local && !current ? () => void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch')
-            : ref.kind === 'remote' ? () => void checkoutRemoteBranch(ref.name) : undefined}
-          onContextMenu={ref.kind === 'tag' ? undefined : (event) => void openBranchMenu(event, ref.name, local ? 'branch' : 'remote')}>
+          onDoubleClick={branch ? (event) => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (local && !current) void changeBranch(() => window.titan.switchBranch(repo.path, ref.name, false), 'switch');
+            else if (ref.kind === 'remote') void checkoutRemoteBranch(ref.name);
+          } : undefined}
+          onContextMenu={ref.kind === 'tag' ? undefined : (event) => {
+            if (checked && selectedBranches.length > 1) {
+              void openBulkBranchMenu(event, { kind: 'selection', refs: selectedBranches });
+            } else {
+              if (branchSelection && !checked) {
+                setBranchSelection(new Set(current ? [] : [branchKey(ref)]));
+                branchAnchor.current = branchKey(ref);
+              }
+              void openBranchMenu(event, ref.name, local ? 'branch' : 'remote');
+            }
+          }}>
           <RefIcon kind={ref.kind} />
           <span className="truncate">{depth ? ref.name.slice(ref.name.lastIndexOf('/') + 1) : ref.name}</span>
           {soloed && <span className="solo-pill" role="img" aria-label="Soloed in commit history" title="Soloed in commit history">Solo</span>}
@@ -672,7 +837,8 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
         return <Fragment key={`folder:${child.path}`}>
           <button type="button" className="reference ref-folder" aria-expanded={expanded}
             title={holdsCurrent && !expanded ? `${child.path} · Contains the current branch` : child.path}
-            style={{ paddingLeft: 13 + depth * 14 }} onClick={() => { if (!query) toggleFolder(key); }}>
+            style={{ paddingLeft: 13 + depth * 14 }} onClick={() => { if (!query) toggleFolder(key); }}
+            onContextMenu={(event) => void openBulkBranchMenu(event, { kind: 'folder', section: kind, path: child.path })}>
             <FolderIcon open={expanded} />
             <span className="truncate">{child.name}</span>
             {holdsCurrent && !expanded && <span className="head-dot" aria-hidden="true" />}
@@ -690,6 +856,20 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
       <input type="search" aria-label="Search branches" placeholder="Search branches…" value={branchSearch}
         onChange={(event) => setBranchSearch(event.currentTarget.value)} />
     </div>
+    {bulkDeletion && <Popup heading={bulkDeletion.some((branch) => branch.kind === 'branch' && branch.force) ? 'Force delete branches?' : 'Delete selected branches?'}
+      onDismiss={() => setBulkDeletion(undefined)} actions={<>
+        <button type="button" className="open-button secondary" autoFocus onClick={() => setBulkDeletion(undefined)}>Cancel</button>
+        <button type="button" className="open-button danger-button" onClick={() => void confirmBulkDeletion(bulkDeletion)}>
+          {bulkDeletion.some((branch) => branch.kind === 'branch' && branch.force) ? 'Force delete' : 'Delete'} {bulkDeletion.length} {bulkDeletion.length === 1 ? 'branch' : 'branches'}
+        </button>
+      </>}>
+      {bulkDeletion.some((branch) => branch.kind === 'branch' && branch.force)
+        ? 'These local branches are not fully merged. Force deleting them can make unmerged commits harder to recover.'
+        : 'Delete the following branches? Remote branches will be deleted from their remote servers. The current local branch is excluded.'}
+      <ul className="bulk-deletion-list">{bulkDeletion.map((branch) => <li key={branch.kind === 'branch' ? `local:${branch.name}` : `remote:${branch.target.trackingName}`}>
+        {branch.kind === 'branch' ? `${branch.name} (local)` : `${branch.target.ref.slice('refs/heads/'.length)} (remote: ${branch.target.remote})`}
+      </li>)}</ul>
+    </Popup>}
     {merge && <Popup heading="Merge branches" onDismiss={() => setMerge(undefined)} actions={<>
       <button type="button" className="open-button secondary" autoFocus onClick={() => setMerge(undefined)}>Cancel</button>
       <button type="button" className="open-button secondary" onClick={() => void confirmMerge(merge, true)}>Squash merge</button>
@@ -742,7 +922,9 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
         // A toggle event can arrive after a search has re-rendered the section; keep the DOM in step with it.
         if (searching && !element.open) element.open = true;
       }}>
-        <summary><SectionIcon kind={kind} />{label}<span>{count}</span></summary>
+        <summary onContextMenu={kind === 'remote' ? (event) => void openRemoteBranchesMenu(event) : undefined}>
+          <SectionIcon kind={kind} />{label}<span>{kind === 'remote' && fetchingRemoteBranches ? 'Fetching…' : count}</span>
+        </summary>
         <ResizableList pane={kind}>
           {query && kind !== 'tag' && count === 0 && <p className="panel-note">No matching {label.toLowerCase()}.</p>}
           {currentWithoutCommits && <button ref={currentBranchButton} type="button" className="reference" aria-current="true" title="Current branch · No commits yet"
@@ -2870,7 +3052,7 @@ function App() {
     </>}>
       Replace <strong>{upstreamName(repo)}</strong> with your local <strong>{repo.branch}</strong>?{'\n\n'}
       Commits on the remote branch that are not in your branch, starting from <code>{forcePush.lease.slice(0, 7)}</code>, will be removed from it.
-      The push is refused if anyone pushed to the remote branch since your last fetch.
+      The push is refused if the remote branch no longer points to the commit shown above.
     </Popup>}
     <div className="toast-area">
       {successNotices.map((notice) => <SuccessToast key={notice.id} notice={notice} hidden={notice.path !== repo?.path} onDismiss={dismissSuccess} />)}

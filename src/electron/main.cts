@@ -7,8 +7,8 @@ import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { avatarFor, onAvatarChange } from './avatars.cjs';
 import { clearCommandHistory, commandHistory, commandOutput, observeCommands, recordRepositoryOpen, withCommandHistory } from './commands.cjs';
 import { defaultWslFolder } from './wsl.cjs';
-import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, createTag, openOrInitRepository, deleteLocalBranch, deleteRemoteBranch, discardAll, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getBranchHistory, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, githubSlugs, mergeBranches, openRepository, prepareDiscardAll, prepareDiscardFile, refreshRepository, renameBranch, resetToCommit, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
-import type { BranchStart, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardAllTarget, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, ResetMode, StashAction, StashGroup, TabSession } from '../shared.js';
+import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, createTag, openOrInitRepository, deleteLocalBranch, deleteRemoteBranch, discardAll, discardFile, divergedUpstream, editCommitMessage, isOnCheckout, discardHunk, stageHunk, fetchRemoteBranches, findCommitsByMessage, findCommitsBySha, finishCommitOperation, getConflict, getDetails, getDiff, getBranchHistory, getFileHistory, getLocalChanges, getLocalDiff, getLocalLineStats, getPullRequestSources, getRemoteBranchTarget, getStashDetails, getStashDiff, getStashes, getTrackedFiles, githubSlugs, mergeBranches, openRepository, prepareDiscardAll, prepareDiscardFile, refreshRepository, renameBranch, resetToCommit, resolveConflict, setStaged, stageAll, switchBranch, syncBranch, unstageAll, updateStashes } from './git.cjs';
+import type { BranchDeletion, BranchStart, BulkBranchMenuTarget, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardAllTarget, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, ResetMode, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
 
@@ -42,6 +42,8 @@ const searchedCommits = new Map<string, Map<string, Commit>>();
 const fileHistories = new Map<string, Map<string, Map<string, FileHistoryEntry>>>();
 const mutations = new Set<string>();
 let mutationRevision = 0;
+const remoteRefreshInterval = 30_000;
+const remoteRefreshes = new Map<string, { nextAt: number; pending?: Promise<string[]> }>();
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'titan', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
 
@@ -72,7 +74,10 @@ function slugsFor(repo: Repository) {
   const key = `${repo.path}\0${repo.remotes.join('\0')}`;
   let slugs = repositorySlugs.get(key);
   if (!slugs) {
-    slugs = withCommandHistory(false, () => githubSlugs(repo)).then((found) => [...found], () => []);
+    slugs = withCommandHistory(false, () => githubSlugs(repo)).then((found) => [...found], (error) => {
+      repositorySlugs.delete(key);
+      throw error;
+    });
     repositorySlugs.set(key, slugs);
   }
   return slugs;
@@ -109,16 +114,37 @@ function hasBranch(repo: Repository, name: string, kind: 'branch' | 'remote') {
   return (kind === 'branch' && !repo.head && repo.branch === name) || repo.refs.some((ref) => ref.kind === kind && ref.name === name);
 }
 
-async function mutate<T>(event: IpcMainInvokeEvent, path: string, operation: () => Promise<T>) {
+async function mutate<T>(event: IpcMainInvokeEvent, path: string, operation: () => Promise<T>, waitForRemote = false) {
   requireRepository(event, path);
   if (mutations.has(path)) throw new Error('Another Git operation is running for this repository.');
   mutations.add(path);
   mutationRevision++;
   try {
+    if (waitForRemote) await remoteRefreshes.get(path)?.pending;
     return await withCommandHistory(path, operation);
   } finally {
     mutations.delete(path);
   }
+}
+
+function refreshRemoteBranches(repo: Repository) {
+  const { path, remotes } = repo;
+  if (!window?.isFocused() || window.isMinimized() || session.activePath !== path || mutations.has(path)) return;
+  const refresh = remoteRefreshes.get(path);
+  if (!remotes.length || refresh?.pending || (refresh && refresh.nextAt > Date.now())) return;
+  void fetchRepositoryRemotes(repo, false);
+}
+
+function fetchRepositoryRemotes(repo: Repository, manual: boolean) {
+  const { path } = repo;
+  const current: { nextAt: number; pending?: Promise<string[]> } = { nextAt: Infinity };
+  remoteRefreshes.set(path, current);
+  current.pending = withCommandHistory(manual ? path : false, () => fetchRemoteBranches(repo, manual)).finally(() => {
+    current.pending = undefined;
+    current.nextAt = Date.now() + remoteRefreshInterval;
+    if (!session.tabs.some((tab) => tab.path === path)) remoteRefreshes.delete(path);
+  });
+  return current.pending;
 }
 
 function replaceRepository(repo: Repository) {
@@ -183,6 +209,10 @@ function createWindow() {
   window = next;
   next.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   next.webContents.on('will-navigate', (event) => event.preventDefault());
+  next.on('focus', () => {
+    const tab = session.tabs.find(({ path }) => path === session.activePath);
+    if (tab && 'repo' in tab) refreshRemoteBranches(tab.repo);
+  });
   next.on('closed', () => {
     window = null;
     cachedDetails = undefined;
@@ -277,6 +307,7 @@ if (!installerEvent) app.whenReady().then(() => {
     if (cachedDetails?.path === path) cachedDetails = undefined;
     searchedCommits.delete(path);
     fileHistories.delete(path);
+    if (!remoteRefreshes.get(path)?.pending) remoteRefreshes.delete(path);
     return saveSession({ tabs, activePath });
   });
 
@@ -503,7 +534,7 @@ if (!installerEvent) app.whenReady().then(() => {
     if (typeof create !== 'boolean') throw new Error('Invalid branch action.');
     await switchBranch(path, branch, create, start === undefined ? undefined : branchStartRevision(event, path, start));
     return reloadRepository(path);
-  }));
+  }, start?.kind === 'remote'));
 
   ipcMain.handle('repo:solo-history', async (event, path: string, branch: string, kind: 'branch' | 'remote') => {
     const repo = requireRepository(event, path);
@@ -545,18 +576,61 @@ if (!installerEvent) app.whenReady().then(() => {
     Menu.buildFromTemplate(items).popup({ window: owner });
   });
 
+  ipcMain.handle('repo:bulk-branch-menu', (event, path: string, target: BulkBranchMenuTarget) => {
+    const owner = requireWindow(event);
+    const repo = requireRepository(event, path);
+    const folder = target?.kind === 'folder';
+    const deletable = repo.refs.filter((ref) => ref.kind === 'remote' || (ref.kind === 'branch' && ref.name !== repo.branch));
+    if (folder && (typeof target.path !== 'string' || !target.path || (target.section !== 'branch' && target.section !== 'remote'))) {
+      throw new Error('Invalid branch directory.');
+    }
+    if (!folder && (target?.kind !== 'selection' || !Array.isArray(target.refs) || target.refs.length < 2)) {
+      throw new Error('Select multiple branches.');
+    }
+    const refs = folder
+      ? deletable.filter((ref) => ref.kind === target.section && ref.name.startsWith(`${target.path}/`))
+      : deletable.filter((ref) => target.refs.some((entry) => entry && entry.kind === ref.kind && entry.name === ref.name && entry.id === ref.id));
+    if (!folder && refs.length !== target.refs.length) throw new Error('A selected branch changed. Review your selection.');
+    Menu.buildFromTemplate([{
+      id: folder ? 'delete-branch-directory' : 'delete-branches',
+      label: folder ? 'Delete directory…' : 'Delete branches…',
+      enabled: refs.length > 0,
+      click: () => {
+        if (!owner.isDestroyed()) owner.webContents.send('repo:branches-delete-requested', path, refs);
+      },
+    }]).popup({ window: owner });
+  });
+
+  ipcMain.handle('repo:remote-branches-menu', (event, path: string) => {
+    const owner = requireWindow(event);
+    const repo = requireRepository(event, path);
+    Menu.buildFromTemplate([{
+      id: 'fetch-remote-branches',
+      label: 'Fetch',
+      enabled: repo.remotes.length > 0 && !mutations.has(path),
+      click: () => {
+        if (!owner.isDestroyed()) owner.webContents.send('repo:fetch-remote-branches-requested', path);
+      },
+    }]).popup({ window: owner });
+  });
+
+  ipcMain.handle('repo:fetch-remote-branches', (event, path: string) => mutate(event, path, async () => {
+    const errors = await fetchRepositoryRemotes(requireRepository(event, path), true);
+    return { ...await reloadRepository(path), errors };
+  }, true));
+
   ipcMain.handle('repo:avatars', async (event, path: string, emails: unknown) => {
     const repo = requireRepository(event, path);
     if (!Array.isArray(emails) || emails.length > 200 || !emails.every((email) => typeof email === 'string' && email.length <= 320)) {
       throw new Error('Invalid author list.');
     }
-    const slugs = await slugsFor(repo);
+    const slugs = await slugsFor(repo).catch(() => undefined);
     const unique = [...new Set(emails as string[])];
-    const images: Record<string, string | null> = {};
+    const images: Record<string, string | null | undefined> = {};
     // A few at a time, so a long history does not flood GitHub.
     for (let index = 0; index < unique.length; index += 4) {
       const batch = unique.slice(index, index + 4);
-      const found = await Promise.all(batch.map((email) => avatarFor(email, slugs).catch(() => null)));
+      const found = await Promise.all(batch.map((email) => avatarFor(email, slugs).catch(() => undefined)));
       batch.forEach((email, position) => { images[email] = found[position]; });
     }
     return images;
@@ -582,7 +656,7 @@ if (!installerEvent) app.whenReady().then(() => {
     const outcome = await deleteLocalBranch(path, branch, expectedId, force);
     if (outcome === 'unmerged') return { unmerged: true as const };
     return reloadRepository(path);
-  }));
+  }, true));
 
   ipcMain.handle('repo:remote-branch-target', (event, path: string, branch: string) => {
     if (!hasBranch(requireRepository(event, path), branch, 'remote')) throw new Error('This remote branch is no longer in the repository list.');
@@ -593,7 +667,7 @@ if (!installerEvent) app.whenReady().then(() => {
     if (!hasBranch(requireRepository(event, path), branch, 'remote')) throw new Error('This remote branch is no longer in the repository list.');
     const checkout = await checkoutRemoteBranch(path, branch);
     return { ...await reloadRepository(path), ...checkout };
-  }));
+  }, true));
 
   ipcMain.handle('repo:delete-remote-branch', (event, path: string, target: RemoteBranchTarget) => mutate(event, path, async () => {
     if (!target || !hasBranch(requireRepository(event, path), target.trackingName, 'remote')) {
@@ -601,7 +675,41 @@ if (!installerEvent) app.whenReady().then(() => {
     }
     await deleteRemoteBranch(path, target);
     return reloadRepository(path);
-  }));
+  }, true));
+
+  ipcMain.handle('repo:delete-branches', (event, path: string, branches: BranchDeletion[]) => mutate(event, path, async () => {
+    const repo = requireRepository(event, path);
+    if (!Array.isArray(branches) || !branches.length) throw new Error('Select branches to delete.');
+    const keys = new Set<string>();
+    for (const branch of branches) {
+      if (!branch || (branch.kind !== 'branch' && branch.kind !== 'remote')) throw new Error('Invalid branch deletion.');
+      const name = branch.kind === 'branch' ? branch.name : branch.target?.trackingName;
+      const id = branch.kind === 'branch' ? branch.id : branch.target?.id;
+      const key = `${branch.kind}:${name}`;
+      if (keys.has(key) || !repo.refs.some((ref) => ref.kind === branch.kind && ref.name === name && ref.id === id)
+        || (branch.kind === 'branch' && (name === repo.branch || typeof branch.force !== 'boolean'))) {
+        throw new Error('A selected branch changed or cannot be deleted. Review your selection.');
+      }
+      keys.add(key);
+    }
+    let deleted = 0;
+    const unmerged: string[] = [];
+    const errors: string[] = [];
+    for (const branch of branches) {
+      const name = branch.kind === 'branch' ? branch.name : branch.target.trackingName;
+      try {
+        if (branch.kind === 'remote') await deleteRemoteBranch(path, branch.target);
+        else if (await deleteLocalBranch(path, name, branch.id, branch.force) === 'unmerged') {
+          unmerged.push(name);
+          continue;
+        }
+        deleted++;
+      } catch (reason) {
+        errors.push(`${name}: ${reason instanceof Error ? reason.message : String(reason)}`);
+      }
+    }
+    return { ...await reloadRepository(path), deleted, unmerged, errors };
+  }, true));
 
   ipcMain.handle('repo:sync-branch', (event, path: string, action: RemoteAction, branch: string, remote?: string, lease?: string) => mutate(event, path, async () => {
     if (action !== 'pull' && action !== 'push') throw new Error('Invalid remote action.');
@@ -614,7 +722,7 @@ if (!installerEvent) app.whenReady().then(() => {
       if (action === 'push' && !lease && !remote) forcePushLease = await divergedUpstream(path, branch).catch(() => undefined);
     }
     return { ...await reloadRepository(path), error, forcePushLease };
-  }));
+  }, true));
 
   ipcMain.handle('repo:pull-request-sources', (event, path: string, manual?: boolean) => {
     const repo = requireRepository(event, path);
@@ -645,6 +753,7 @@ if (!installerEvent) app.whenReady().then(() => {
     const owner = requireWindow(event);
     const previous = requireRepository(event, path);
     if (mutations.has(path)) return;
+    refreshRemoteBranches(previous);
     const revision = mutationRevision;
     const [repo, stashes] = await withCommandHistory(false, () => Promise.all([refreshRepository(previous), getStashes(path)]));
     if (owner !== window || mutationRevision !== revision ||

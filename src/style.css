@@ -183,6 +183,7 @@ kbd .shortcut-symbol { font: 600 15px/1 system-ui, sans-serif; }
 .section-icon.stash { color: #c9a8f0; }
 .section-icon.tag { color: #e3be88; }
 .branch-search { position: sticky; top: 0; z-index: 1; padding: 7px 13px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.bulk-deletion-list { margin: 8px 0 0; padding-left: 20px; }
 .branch-form { display: grid; gap: 8px; padding: 10px 13px; border-bottom: 1px solid var(--line); }
 .branch-form label { display: grid; gap: 5px; }
 .branch-form > div { display: flex; justify-content: flex-end; gap: 6px; }
