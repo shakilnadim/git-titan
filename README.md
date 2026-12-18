@@ -68,6 +68,17 @@ npm run make:mac
 
 On Ubuntu or Debian, run `npm run make:linux`. Electron Forge writes the package under `out/make/deb/`. Install it with `sudo apt install ./out/make/deb/x64/git-titan_<version>_amd64.deb`.
 
+## Build a Windows installer
+
+On Windows, run
+
+```powershell
+npm ci
+npm run make:windows
+```
+
+The x64 installer is written to `out/make/squirrel.windows/x64/Git Titan Setup.exe`. Run it to install Git Titan. The accompanying `RELEASES` and `.nupkg` files are for Squirrel updates. To use another output directory, set `GIT_TITAN_BUILD_DIR` before running the build.
+
 ## Verify
 
 `npm test` builds the app and launches Electron against temporary Git repositories. On headless Linux, use `xvfb-run --auto-servernum npm test`.

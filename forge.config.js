@@ -12,13 +12,13 @@ const notarize = APPLE_ID && APPLE_APP_SPECIFIC_PASSWORD && APPLE_TEAM_ID;
 if (notarize && !APPLE_SIGNING_IDENTITY) throw new Error('Set APPLE_SIGNING_IDENTITY to notarize the macOS app.');
 
 module.exports = {
+  outDir: process.env.GIT_TITAN_BUILD_DIR || 'out',
   packagerConfig: {
     asar: true,
     executableName: 'git-titan',
     appBundleId: 'com.shakilnadim.gittitan',
     appCopyright: `Copyright © ${new Date().getFullYear()} shakilnadim`,
-    // Forge adds the platform's extension (.icns on macOS). Linux packages use the rounded PNG below.
-    icon: './assets/git-titan-macos',
+    icon: process.platform === 'win32' ? './assets/git-titan-windows.ico' : './assets/git-titan-macos',
     // The license must travel with every copy of the app.
     extraResource: ['./LICENSE'],
     ignore: (path) => path !== '' && !/^\/(?:dist(?:-electron)?(?:\/|$)|package\.json$)/.test(path),
@@ -37,6 +37,15 @@ module.exports = {
     },
   },
   makers: [
+    {
+      name: '@electron-forge/maker-squirrel',
+      config: {
+        title: 'Git Titan',
+        authors: 'shakilnadim',
+        setupExe: 'Git Titan Setup.exe',
+        setupIcon: './assets/git-titan-windows.ico',
+      },
+    },
     { name: '@electron-forge/maker-dmg' },
     {
       name: '@electron-forge/maker-deb',

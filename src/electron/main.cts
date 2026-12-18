@@ -1,6 +1,7 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, protocol, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from 'electron';
+import { spawn } from 'node:child_process';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { generateCommitMessage, isCommitAgent } from './commit-agents.cjs';
 import { avatarFor, onAvatarChange } from './avatars.cjs';
@@ -10,6 +11,27 @@ import { abortMerge, applyCommitOperation, checkoutRemoteBranch, createCommit, c
 import type { BranchStart, ChangeGroup, Commit, CommitDetails, CommitOperation, CommitOperationAction, ConflictResolution, DiscardAllTarget, DiscardFileTarget, DiscardHunkTarget, FileHistoryEntry, RemoteAction, RemoteBranchTarget, Repository, RepositoryTab, RepositoryUpdate, ResetMode, StashAction, StashGroup, TabSession } from '../shared.js';
 
 const page = 'titan://app/index.html';
+
+// Squirrel invokes the executable with these arguments during installation and removal.
+function handleInstallerEvent() {
+  if (process.platform !== 'win32') return false;
+  const event = process.argv[1];
+  if (!['--squirrel-install', '--squirrel-updated', '--squirrel-uninstall', '--squirrel-obsolete'].includes(event)) return false;
+  if (event === '--squirrel-obsolete') {
+    app.quit();
+    return true;
+  }
+  const update = resolve(dirname(process.execPath), '..', 'Update.exe');
+  const action = event === '--squirrel-uninstall' ? '--removeShortcut' : '--createShortcut';
+  const child = spawn(update, [action, basename(process.execPath)], { detached: true, stdio: 'ignore' });
+  child.on('error', () => app.quit());
+  child.on('close', () => app.quit());
+  child.unref();
+  return true;
+}
+
+const installerEvent = handleInstallerEvent();
+if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId('com.squirrel.git_titan.git-titan');
 const dist = join(__dirname, '../../dist');
 const icon = join(dist, process.platform === 'linux' ? 'assets/git-titan-macos.png' : 'assets/git-titan.png');
 let window: BrowserWindow | null = null;
@@ -168,7 +190,7 @@ function createWindow() {
   void next.loadURL(page);
 }
 
-app.whenReady().then(() => {
+if (!installerEvent) app.whenReady().then(() => {
   app.dock?.setIcon(join(dist, 'assets/git-titan-macos.png'));
   protocol.handle('titan', (request) => {
     const url = new URL(request.url);

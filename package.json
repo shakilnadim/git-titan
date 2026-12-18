@@ -11,6 +11,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.electron.json && tsc -p tsconfig.json && vite build",
     "make:mac": "npm run build && electron-forge make --platform=darwin",
+    "make:windows": "npm run build && electron-forge make --platform=win32 --arch=x64",
     "start": "npm run build && electron .",
     "test": "npm run build && node --test",
     "make:linux": "npm run build && electron-forge make --platform=linux"
@@ -24,6 +25,7 @@
     "@electron-forge/cli": "^8.0.1",
     "@electron-forge/maker-deb": "^8.0.1",
     "@electron-forge/maker-dmg": "^8.0.1",
+    "@electron-forge/maker-squirrel": "^8.1.2",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
