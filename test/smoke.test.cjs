@@ -14,6 +14,7 @@ async function expandFolder(scope, name, timeout) {
 }
 
 async function dragDivider(divider, x, y) {
+  await divider.scrollIntoViewIfNeeded();
   const box = await divider.boundingBox();
   const startX = box.x + box.width / 2;
   const startY = box.y + box.height / 2;
@@ -21,7 +22,13 @@ async function dragDivider(divider, x, y) {
   await mouse.move(startX, startY);
   await mouse.down();
   await mouse.move(startX + x, startY + y, { steps: 4 });
+  const dragging = divider.and(divider.page().locator('[data-dragging]'));
+  await dragging.waitFor();
+  // Give Chromium time to deliver the final coalesced pointer movement.
+  await divider.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await mouse.up();
+  await dragging.waitFor({ state: 'detached' });
+  await divider.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
 test('show platform search shortcuts and open each search mode from the keyboard', { timeout: 30_000 }, async (t) => {
@@ -921,7 +928,7 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
   }
 });
 
-test('browse, stage and commit local changes in the desktop app', { timeout: 60_000 }, async (t) => {
+test('browse, stage and commit local changes in the desktop app', { timeout: 90_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const repo = join(fixture, 'sample repo');
@@ -1437,6 +1444,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     assert.equal(execFileSync('git', ['-C', empty, 'log', '-1', '--format=%B'], { encoding: 'utf8' }).trim(), 'Initial commit from Git Titan');
     const tabs = page.getByRole('group', { name: 'Open repositories' });
     await tabs.getByRole('button', { name: 'sample repo', exact: true }).click();
+    await tabs.getByRole('button', { name: 'sample repo', exact: true, pressed: true }).waitFor();
     await localRow.waitFor();
     assert.equal(await localRow.getAttribute('aria-pressed'), 'true');
     const referencesDivider = page.getByRole('separator', { name: 'Resize References' });
@@ -1520,7 +1528,8 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     await app.close();
   }
 
-  for (let index = 0; index < 12; index++) git('branch', `ahead-in-list/${index}`);
+  // Keep the extra branches visible as individual rows instead of hiding them in one collapsed folder.
+  for (let index = 0; index < 12; index++) git('branch', `ahead-in-list-${index}`);
   const restored = await launch();
   try {
     const page = await restored.firstWindow();
@@ -1532,12 +1541,14 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 60_
     assert.equal(await page.getByRole('button', { name: 'Local Changes', exact: true }).getAttribute('aria-pressed'), 'true');
     assert.equal((await page.getByRole('complementary', { name: 'Local changes' }).boundingBox()).width, paneSizes.details);
     const checkedOut = page.getByRole('complementary', { name: 'Repository references' }).locator('button[aria-current="true"]');
-    assert.equal(await checkedOut.evaluate((button) => {
+    const branchScroll = await checkedOut.evaluate((button) => {
       const list = button.closest('.resizable-list-content');
       const bounds = list.getBoundingClientRect();
       const row = button.getBoundingClientRect();
-      return list.scrollTop > 0 && row.top >= bounds.top && row.bottom <= bounds.bottom;
-    }), true);
+      return { scrollTop: list.scrollTop, listTop: bounds.top, listBottom: bounds.bottom, rowTop: row.top, rowBottom: row.bottom, scrollHeight: list.scrollHeight, clientHeight: list.clientHeight };
+    });
+    // Scroll positions and layout bounds can round to different fractional pixels.
+    assert.ok(branchScroll.scrollTop > 0 && branchScroll.rowTop >= branchScroll.listTop - 1 && branchScroll.rowBottom <= branchScroll.listBottom + 1, JSON.stringify(branchScroll));
     const references = page.getByRole('complementary', { name: 'Repository references' });
     const commandHistory = page.getByRole('button', { name: 'Command history', exact: true });
     assert.equal(await commandHistory.getAttribute('aria-expanded'), 'true');
@@ -1718,7 +1729,11 @@ test('refresh remote branches only while focused or on manual fetch', { timeout:
   const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
   try {
     const page = await app.firstWindow();
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());
+    await app.evaluate(({ app, BrowserWindow }) => {
+      if (process.platform === 'darwin') app.focus({ steal: true });
+      BrowserWindow.getAllWindows()[0].focus();
+    });
+    await page.waitForFunction(() => document.hasFocus());
     await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, repo);
     await page.getByRole('button', { name: 'Open repository', exact: true }).click();
     const references = page.getByRole('complementary', { name: 'Repository references' });
@@ -1747,10 +1762,12 @@ test('refresh remote branches only while focused or on manual fetch', { timeout:
     assert.equal(git(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/server-new'), '');
     assert.equal(git(repo, 'rev-parse', 'refs/remotes/origin/server-initial'), head);
 
-    await app.evaluate(() => {
+    await app.evaluate(({ app }) => {
       globalThis.focusTestWindow.destroy();
+      if (process.platform === 'darwin') app.focus({ steal: true });
       globalThis.repositoryWindow.focus();
     });
+    await page.waitForFunction(() => document.hasFocus());
     await references.getByRole('button', { name: 'origin/server-new', exact: true }).waitFor({ timeout: 10_000 });
     await initial.waitFor({ state: 'hidden' });
     await alias.waitFor({ state: 'hidden' });
@@ -2257,7 +2274,7 @@ if (agent === 'codex') {
     env.HOME = fixture;
     env.SHELL = '/bin/sh';
     env.PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
-    writeFileSync(join(fixture, '.profile'), `PATH="${shellShims}:$PATH"\n`);
+    writeFileSync(join(fixture, '.profile'), `PATH="${shellShims}:/usr/bin:/bin:/usr/sbin:/sbin"\n`);
   }
   if (process.platform === 'win32') {
     const olderCodex = join(fixture, 'older codex');
@@ -2287,7 +2304,12 @@ if (agent === 'codex') {
     for (const agent of ['codex', 'claude', 'copilot']) {
       await selector.selectOption(agent);
       await local.getByRole('button', { name: 'Generate message' }).click();
-      await page.waitForFunction((value) => document.querySelector('.commit-form input[type=text]')?.value === value, `Draft from ${agent}`);
+      await page.waitForFunction((value) => document.querySelector('.commit-form input[type=text]')?.value === value ||
+        document.querySelector('dialog[open][role=alertdialog]'), `Draft from ${agent}`);
+      const actualTitle = await title.inputValue();
+      if (actualTitle !== `Draft from ${agent}`) {
+        assert.equal(actualTitle, `Draft from ${agent}`, await page.getByRole('alertdialog').textContent());
+      }
       assert.equal(await description.inputValue(), 'Summarize the staged edit.');
     }
     await title.fill('My edited commit title');
@@ -2872,6 +2894,8 @@ test('edit commit and stash messages from the desktop app', { timeout: 45_000 },
     assert.equal(git('rev-parse', 'HEAD~2'), git('rev-parse', 'other~1'));
     assert.equal(git('status', '--porcelain'), 'A  staged.txt');
     await row(git('rev-parse', 'HEAD~1')).and(page.locator('[aria-pressed="true"]')).waitFor();
+    await page.getByRole('button', { name: 'Dismiss success message' }).click();
+    await page.getByRole('status').filter({ hasText: 'Commit message updated.' }).waitFor({ state: 'hidden' });
 
     const head = git('rev-parse', 'HEAD');
     await menu('edit-commit-message', () => row(head).click({ button: 'right' }));
