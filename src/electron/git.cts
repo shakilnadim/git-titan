@@ -245,9 +245,12 @@ export async function fetchRemoteBranches(repo: Repository, manual = false): Pro
       if (!source.includes('*') && exclusions.some((excluded) => matchRefPattern(excluded.slice(1), source) !== undefined)) return [];
       return [{ spec, source, destination }];
     });
-    if (!branches.length) return;
     const network = { network: true, background: !manual, timeout: manual ? 120_000 : 15_000 };
     const noninteractive = manual ? [] : ['-c', 'credential.interactive=false', '-c', 'core.askPass='];
+    const fetchOptions = [
+      ...noninteractive, 'fetch', '--no-prune-tags', '--no-tags', '--no-write-fetch-head',
+      '--no-recurse-submodules', '--no-auto-maintenance', '--no-write-commit-graph', '--refmap=',
+    ];
     const exact = branches.filter(({ source }) => !source.includes('*'));
     // Git fails the entire fetch if an explicitly named remote branch no longer exists.
     const advertised = exact.length ? await git(path, [
@@ -258,9 +261,7 @@ export async function fetchRemoteBranches(repo: Repository, manual = false): Pro
     const active = branches.filter((mapping) => !missing.includes(mapping));
     // Honor configured branch mappings without fetching or pruning local branches and tags.
     if (active.length) await git(path, [
-      ...noninteractive,
-      'fetch', '--atomic', '--prune', '--no-prune-tags', '--no-tags', '--no-write-fetch-head',
-      '--no-recurse-submodules', '--no-auto-maintenance', '--no-write-commit-graph', '--refmap=', '--', remote,
+      ...fetchOptions, '--atomic', '--prune', '--', remote,
       ...active.map(({ spec }) => spec), ...exclusions,
     ], network);
     for (const { destination } of missing) {
@@ -268,6 +269,10 @@ export async function fetchRemoteBranches(repo: Repository, manual = false): Pro
       const previous = refs.find((ref) => ref.kind === 'remote' && `refs/remotes/${ref.name}` === destination);
       if (previous) await git(path, ['update-ref', '--no-deref', '-d', destination, previous.id]);
     }
+    // Fetch tags separately so a conflicting local tag cannot block branch updates or pruning.
+    await git(path, [
+      ...fetchOptions, '--no-prune', '--', remote, 'refs/tags/*:refs/tags/*', ...exclusions,
+    ], network);
   }));
   return results.flatMap((result, index) => result.status === 'rejected'
     ? [`${remotes[index]}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`]

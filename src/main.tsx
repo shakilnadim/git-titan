@@ -922,8 +922,8 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
         // A toggle event can arrive after a search has re-rendered the section; keep the DOM in step with it.
         if (searching && !element.open) element.open = true;
       }}>
-        <summary onContextMenu={kind === 'remote' ? (event) => void openRemoteBranchesMenu(event) : undefined}>
-          <SectionIcon kind={kind} />{label}<span>{kind === 'remote' && fetchingRemoteBranches ? 'Fetching…' : count}</span>
+        <summary onContextMenu={kind !== 'branch' ? (event) => void openRemoteBranchesMenu(event) : undefined}>
+          <SectionIcon kind={kind} />{label}<span>{kind !== 'branch' && fetchingRemoteBranches ? 'Fetching…' : count}</span>
         </summary>
         <ResizableList pane={kind}>
           {query && kind !== 'tag' && count === 0 && <p className="panel-note">No matching {label.toLowerCase()}.</p>}

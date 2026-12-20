@@ -1700,7 +1700,7 @@ test('delete multiple branches and nested branch folders', { timeout: 60_000 }, 
   }
 });
 
-test('refresh remote branches only while focused or on manual fetch', { timeout: 80_000 }, async (t) => {
+test('refresh remote branches and tags only while focused or on manual fetch', { timeout: 80_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-auto-fetch-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const repo = join(fixture, 'repo');
@@ -1721,6 +1721,7 @@ test('refresh remote branches only while focused or on manual fetch', { timeout:
   git(repo, 'config', '--add', 'remote.origin.fetch', '+refs/heads/server-initial:refs/remotes/origin/initial-alias');
   git(remote, 'update-ref', 'refs/heads/server-initial', head);
   git(remote, 'update-ref', 'refs/heads/private/excluded', head);
+  git(remote, '-c', 'user.name=Titan Test', '-c', 'user.email=titan@example.test', 'tag', '-a', '-m', 'Initial release', 'initial-release', head);
   const fetchHead = join(repo, '.git', 'FETCH_HEAD');
   writeFileSync(fetchHead, 'original fetch head\n');
   const dirty = join(repo, 'untracked.txt');
@@ -1743,6 +1744,10 @@ test('refresh remote branches only while focused or on manual fetch', { timeout:
     const alias = references.getByRole('button', { name: 'origin/initial-alias', exact: true });
     await alias.waitFor();
     assert.equal(git(repo, 'rev-parse', 'refs/remotes/origin/server-initial'), head);
+    const tagsSection = references.locator('summary').filter({ hasText: 'Tags' });
+    if (!(await tagsSection.evaluate((summary) => summary.parentElement.open))) await tagsSection.click();
+    await references.getByRole('button', { name: 'initial-release', exact: true }).waitFor();
+    assert.equal(git(repo, 'rev-parse', 'refs/tags/initial-release^{}'), head);
 
     await app.evaluate(({ BrowserWindow }) => {
       globalThis.repositoryWindow = BrowserWindow.getAllWindows()[0];
@@ -1757,9 +1762,12 @@ test('refresh remote branches only while focused or on manual fetch', { timeout:
       'commit-tree', `${head}^{tree}`, '-p', head, '-m', 'New remote work');
     git(remote, 'update-ref', 'refs/heads/server-new', tip);
     git(remote, 'update-ref', '-d', 'refs/heads/server-initial');
+    git(remote, 'update-ref', 'refs/tags/remote-release', tip);
+    git(remote, 'update-ref', '-d', 'refs/tags/initial-release');
     await new Promise((resolve) => setTimeout(resolve, 33_000));
     assert.equal(await app.evaluate(() => globalThis.repositoryWindow.isFocused()), false);
     assert.equal(git(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/server-new'), '');
+    assert.equal(git(repo, 'tag', '--list', 'remote-release'), '');
     assert.equal(git(repo, 'rev-parse', 'refs/remotes/origin/server-initial'), head);
 
     await app.evaluate(({ app }) => {
@@ -1769,18 +1777,20 @@ test('refresh remote branches only while focused or on manual fetch', { timeout:
     });
     await page.waitForFunction(() => document.hasFocus());
     await references.getByRole('button', { name: 'origin/server-new', exact: true }).waitFor({ timeout: 10_000 });
+    await references.getByRole('button', { name: 'remote-release', exact: true }).waitFor();
     await initial.waitFor({ state: 'hidden' });
     await alias.waitFor({ state: 'hidden' });
     assert.equal(git(repo, 'rev-parse', 'refs/remotes/origin/server-new'), tip);
     assert.equal(git(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/server-initial', 'refs/remotes/origin/private'), '');
     assert.equal(git(repo, 'rev-parse', 'HEAD'), head);
     assert.equal(git(repo, 'rev-parse', 'refs/tags/local-only'), head);
+    assert.equal(git(repo, 'rev-parse', 'refs/tags/initial-release^{}'), head);
     assert.equal(readFileSync(fetchHead, 'utf8'), 'original fetch head\n');
     assert.equal(readFileSync(dirty, 'utf8'), 'Uncommitted work\n');
     await page.getByRole('button', { name: /New remote work/ }).waitFor();
 
     const remoteSection = references.locator('summary').filter({ hasText: 'Remote branches' });
-    async function requestFetch() {
+    async function requestFetch(section = remoteSection) {
       await app.evaluate(({ Menu }) => {
         const popup = Menu.prototype.popup;
         globalThis.remoteBranchesMenu = new Promise((resolve) => {
@@ -1792,24 +1802,32 @@ test('refresh remote branches only while focused or on manual fetch', { timeout:
           };
         });
       });
-      await remoteSection.click({ button: 'right' });
+      await section.click({ button: 'right' });
       assert.deepEqual(await app.evaluate(() => globalThis.remoteBranchesMenu), { labels: ['Fetch'], enabled: true });
     }
 
     git(remote, 'update-ref', 'refs/heads/manual-refresh', tip);
     git(remote, 'update-ref', '-d', 'refs/heads/server-new');
-    await requestFetch();
+    const tagOnlyTip = git(remote, '-c', 'user.name=Titan Test', '-c', 'user.email=titan@example.test',
+      'commit-tree', `${head}^{tree}`, '-p', head, '-m', 'Tag-only remote work');
+    git(remote, 'update-ref', 'refs/tags/manual-release', tagOnlyTip);
+    await requestFetch(tagsSection);
     await page.getByRole('status').filter({ hasText: 'Fetch complete.' }).waitFor({ timeout: 10_000 });
     await references.getByRole('button', { name: 'origin/manual-refresh', exact: true }).waitFor();
     await references.getByRole('button', { name: 'origin/server-new', exact: true }).waitFor({ state: 'hidden' });
+    await references.getByRole('button', { name: 'manual-release', exact: true }).waitFor();
+    assert.equal(git(repo, 'rev-parse', 'refs/tags/manual-release'), tagOnlyTip);
+    await page.getByRole('button', { name: /Tag-only remote work/ }).waitFor();
 
     git(repo, 'remote', 'add', 'unavailable', join(fixture, 'missing.git'));
     git(remote, 'update-ref', 'refs/heads/partial-fetch', tip);
+    git(remote, 'update-ref', 'refs/tags/local-only', tip);
     await requestFetch();
     const fetchError = page.getByRole('alertdialog', { name: 'Git error' });
     await fetchError.getByText(/unavailable:/).waitFor({ timeout: 10_000 });
     await fetchError.getByRole('button', { name: 'Close' }).click();
     await references.getByRole('button', { name: 'origin/partial-fetch', exact: true }).waitFor();
+    assert.equal(git(repo, 'rev-parse', 'refs/tags/local-only'), head);
   } finally {
     await app.close();
   }
