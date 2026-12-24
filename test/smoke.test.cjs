@@ -2778,6 +2778,50 @@ test('close file views with Escape and refresh open local diffs after edits', { 
   }
 });
 
+test('reveal a branch tip below the sticky commit history header', { timeout: 30_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-branch-scroll-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' });
+  git('init', '-qb', 'main');
+  git('config', 'user.name', 'Titan Test');
+  git('config', 'user.email', 'titan@example.test');
+  git('config', 'commit.gpgsign', 'false');
+  for (let index = 0; index < 25; index++) git('commit', '-qm', `Older commit ${index}`, '--allow-empty');
+  git('commit', '-qm', 'Branch tip to reveal', '--allow-empty');
+  git('branch', 'topic');
+  git('commit', '-qm', 'Main tip', '--allow-empty');
+
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    }, repo);
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    const history = page.getByRole('region', { name: 'Commit history' });
+    const header = history.locator('.history-header');
+    const tip = history.getByRole('button', { name: /Branch tip to reveal/ });
+    await tip.evaluate((row) => {
+      const scroll = row.closest('.history-scroll');
+      scroll.scrollTop = row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    });
+    const headerBottom = async () => {
+      const box = await header.boundingBox();
+      return box.y + box.height;
+    };
+    assert.ok((await tip.boundingBox()).y < await headerBottom());
+
+    const references = page.getByRole('complementary', { name: 'Repository references' });
+    await references.getByRole('button', { name: 'topic', exact: true }).click();
+    assert.equal(await tip.getAttribute('aria-pressed'), 'true');
+    assert.ok((await tip.boundingBox()).y >= await headerBottom() - 1, 'The selected commit should clear the column header');
+  } finally {
+    await app.close();
+  }
+});
+
 test('solo a branch to show only its history', { timeout: 30_000 }, async (t) => {
   const fixture = mkdtempSync(join(tmpdir(), 'git-titan-solo-'));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
