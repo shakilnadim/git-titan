@@ -458,6 +458,13 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
     tag: readSectionOpen(repo.path, 'tag'),
   }));
   const [expandedFolders, setExpandedFolders] = useState(() => readExpandedFolders(repo.path));
+  const [revealedBranch, setRevealedBranch] = useState<string>();
+  // Expand once per checked-out branch, so its folders can still be collapsed afterwards.
+  if (revealedBranch !== repo.branch) {
+    setRevealedBranch(repo.branch);
+    const parents = repo.branch.split('/').slice(0, -1);
+    setExpandedFolders(new Set([...expandedFolders, ...parents.map((_, index) => `branch:${parents.slice(0, index + 1).join('/')}`)]));
+  }
   const dragSource = useRef<string | null>(null);
   const currentBranchButton = useRef<HTMLButtonElement>(null);
   const available = new Set(repo.commits.map(({ id }) => id));
@@ -565,9 +572,14 @@ function Sidebar({ repo, selected, selectedBranch, solo, stashes, selectedStash,
   }
 
   useLayoutEffect(() => {
-    if (openSections.branch && !query) {
-      currentBranchButton.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    }
+    const row = currentBranchButton.current;
+    const list = row?.closest('.resizable-list-content');
+    if (!row || !list || !openSections.branch || query) return;
+    // Center the branch in its list, then move the sidebar itself only as far as needed.
+    const rowBounds = row.getBoundingClientRect();
+    const listBounds = list.getBoundingClientRect();
+    list.scrollTop += rowBounds.top + rowBounds.height / 2 - (listBounds.top + listBounds.height / 2);
+    row.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [repo.branch, openSections.branch, query]);
 
   function toggleFolder(key: string) {

@@ -1155,10 +1155,8 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 90_
     await createBranch.click();
     const topicFolder = references.getByRole('button', { name: 'topic', exact: true });
     await topicFolder.waitFor();
-    assert.equal(await topicFolder.getAttribute('aria-expanded'), 'false');
-    assert.equal(await topicFolder.locator('.head-dot').count(), 1);
-    await topicFolder.click();
     await currentBranch('topic/titan').waitFor();
+    assert.equal(await topicFolder.getAttribute('aria-expanded'), 'true');
     assert.equal(git('branch', '--show-current').trim(), 'topic/titan');
     assert.equal(git('rev-parse', 'HEAD'), originalHead);
     const topicBranch = references.getByRole('button', { name: 'topic/titan', exact: true });
@@ -1166,6 +1164,7 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 90_
     assert.equal(await topicBranch.locator('.truncate').innerText(), 'titan');
     await topicFolder.click();
     await topicBranch.waitFor({ state: 'hidden' });
+    assert.equal(await topicFolder.locator('.head-dot').count(), 1);
     await topicFolder.click();
     await topicBranch.waitFor();
     const renameField = references.getByRole('textbox', { name: 'New branch name' });
@@ -3112,6 +3111,44 @@ test('reset the checked-out branch to a commit with each mode', { timeout: 45_00
     assert.equal(git('rev-parse', 'HEAD'), fourth);
     assert.equal(git('status', '--porcelain'), '');
     assert.equal(readFileSync(join(repo, 'a.txt'), 'utf8'), 'A\n');
+  } finally {
+    await app.close();
+  }
+});
+
+test('reveal the checked-out branch centered inside nested folders', { timeout: 60_000 }, async (t) => {
+  const fixture = mkdtempSync(join(tmpdir(), 'git-titan-reveal-branch-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const repo = join(fixture, 'repo');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git('init', '-b', 'main');
+  git('-c', 'user.name=Titan Test', '-c', 'user.email=titan@example.test', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-m', 'Main commit');
+  for (let index = 10; index < 40; index++) git('branch', `team/feature/item-${index}`);
+  git('switch', 'team/feature/item-25');
+  const app = await _electron.launch({ args: [resolve(__dirname, '..'), `--user-data-dir=${join(fixture, 'profile')}`] });
+  try {
+    const page = await app.firstWindow();
+    await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] }); }, repo);
+    await page.getByRole('button', { name: 'Open repository', exact: true }).click();
+    const references = page.getByRole('complementary', { name: 'Repository references' });
+    const assertCentered = async (name) => {
+      const row = references.locator('button[aria-current="true"]').and(references.getByRole('button', { name, exact: true }));
+      await row.waitFor({ timeout: 10_000 });
+      const offset = await row.evaluate((button) => {
+        const bounds = button.getBoundingClientRect();
+        const list = button.closest('.resizable-list-content').getBoundingClientRect();
+        return bounds.top + bounds.height / 2 - (list.top + list.height / 2);
+      });
+      assert.ok(Math.abs(offset) <= 2, `${name} is ${offset}px from the center`);
+    };
+    await assertCentered('team/feature/item-25');
+    // Collapsing the folder sticks until another branch is checked out.
+    const folder = references.getByRole('button', { name: 'feature', exact: true });
+    await folder.click();
+    await folder.and(references.locator('[aria-expanded="false"]')).waitFor();
+    git('switch', 'team/feature/item-20');
+    await assertCentered('team/feature/item-20');
   } finally {
     await app.close();
   }
