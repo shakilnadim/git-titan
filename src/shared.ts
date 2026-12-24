@@ -106,7 +106,8 @@ export type Titan = {
   moveTab: (path: string, index: number) => Promise<TabSession>;
   details: (repository: string, id: string, manual?: boolean) => Promise<CommitDetails>;
   copyCommitSha: (repository: string, id: string) => Promise<void>;
-  commitMenu: (repository: string, id: string) => Promise<void>;
+  // branch names the history badge or source label the menu was opened from, if any.
+  commitMenu: (repository: string, id: string, branch?: string) => Promise<void>;
   onCommitOperation: (listener: (repository: string, id: string, operation: CommitOperation) => void) => () => void;
   commitOperation: (repository: string, action: CommitOperationAction) => Promise<RepositoryUpdate & { error?: string }>;
   onCreateTag: (listener: (repository: string, id: string) => void) => () => void;

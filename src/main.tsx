@@ -965,7 +965,7 @@ function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineSt
   loadingSources: boolean;
   onLoadSources: () => void;
   onSelect: (id: string | null) => void;
-  onCommitMenu: (event: MouseEvent, id: string) => void;
+  onCommitMenu: (event: MouseEvent, id: string, branch?: string) => void;
   onSelectStash: (entry: StashEntry) => void;
   onStashMenu: (event: MouseEvent, entry: StashEntry) => void;
 }) {
@@ -1068,7 +1068,8 @@ function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineSt
           const { commit } = historyEntry;
           const labels = [...(badges.get(commit.id)?.values() ?? [])];
           const pullSource = pullSources.get(commit.id);
-          const source = commit.squashSource ? `Squashed from ${commit.squashSource}` : pullSource ? `From ${pullSource.branch}` : undefined;
+          const sourceBranch = commit.squashSource ?? pullSource?.branch;
+          const source = sourceBranch && `${commit.squashSource ? 'Squashed from' : 'From'} ${sourceBranch}`;
           const sourceId = graph.connectedSources.get(commit.id);
           return <button type="button" key={commit.id} data-commit-id={commit.id} className="commit-row columns"
             aria-pressed={selected === commit.id} onClick={() => onSelect(commit.id)} onContextMenu={(event) => onCommitMenu(event, commit.id)}>
@@ -1079,7 +1080,8 @@ function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineSt
                 const hasRemote = badge.remotes.length > 0;
                 const kind = badge.local ? hasRemote ? 'both' : 'local' : 'remote';
                 const title = [badge.local && `Local ${badge.name}`, hasRemote && `Remote ${badge.remotes.join(', ')}`].filter(Boolean).join(' · ');
-                return <span key={`branch:${badge.name}`} className={`ref-label branch-badge ${kind}`} title={title}>
+                return <span key={`branch:${badge.name}`} className={`ref-label branch-badge ${kind}`} title={title}
+                  onContextMenu={(event) => { event.stopPropagation(); onCommitMenu(event, commit.id, badge.name); }}>
                   {badge.local && <span className="branch-badge-icon local" role="img" aria-label="Local branch" />}
                   {hasRemote && <span className="branch-badge-icon remote" role="img" aria-label="Remote branch" />}
                   <span className="truncate">{badge.name}</span>
@@ -1087,7 +1089,8 @@ function History({ repo, solo, onExitSolo, stashes, selected, localFiles, lineSt
               })}
               {labels.length > 2 && <span className="more-refs" title={labels.slice(2).map((badge) => badge.name).join(', ')}>+{labels.length - 2}</span>}
               {source && <span className="ref-label source-label" title={[source, pullSource && `${pullSource.repository} #${pullSource.number}`,
-                sourceId && `Source commit ${sourceId.slice(0, 7)}`].filter(Boolean).join(' · ')}>{source}</span>}
+                sourceId && `Source commit ${sourceId.slice(0, 7)}`].filter(Boolean).join(' · ')}
+                onContextMenu={(event) => { event.stopPropagation(); onCommitMenu(event, commit.id, sourceBranch); }}>{source}</span>}
               <span className="truncate" data-history-value="">{commit.subject || '(no subject)'}</span>
             </span></span>
             <span className="history-cell row-meta"><span className="author-cell" data-history-value={commit.author}>
@@ -2357,10 +2360,10 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     void window.titan.fileMenu(repo.path, path, start, local, current).catch((reason) => setSidebarError(message(reason)));
   }
 
-  function openCommitMenu(event: MouseEvent, id: string) {
+  function openCommitMenu(event: MouseEvent, id: string, branch?: string) {
     event.preventDefault();
     if (applyingCommit || syncing) return;
-    void window.titan.commitMenu(repo.path, id).catch((reason) => setSidebarError(message(reason)));
+    void window.titan.commitMenu(repo.path, id, branch).catch((reason) => setSidebarError(message(reason)));
   }
 
   function selectStash(entry: StashEntry) {

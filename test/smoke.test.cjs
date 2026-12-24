@@ -13,6 +13,24 @@ async function expandFolder(scope, name, timeout) {
   await folder.and(scope.locator('[aria-expanded="true"]')).waitFor();
 }
 
+async function copyBranchName(app, label) {
+  await app.evaluate(({ Menu, clipboard }) => {
+    const popup = Menu.prototype.popup;
+    globalThis.copiedBranchName = new Promise((resolve) => {
+      Menu.prototype.popup = function () {
+        Menu.prototype.popup = popup;
+        const writeText = clipboard.writeText;
+        let copied;
+        clipboard.writeText = (text) => { copied = text; };
+        try { this.getMenuItemById('copy-branch-name')?.click(); } finally { clipboard.writeText = writeText; }
+        resolve(copied);
+      };
+    });
+  });
+  await label.click({ button: 'right' });
+  return app.evaluate(() => globalThis.copiedBranchName);
+}
+
 async function dragDivider(divider, x, y) {
   await divider.scrollIntoViewIfNeeded();
   const box = await divider.boundingBox();
@@ -742,6 +760,7 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     await hostedSource.waitFor();
     assert.equal(await page.getByText('Source link', { exact: true }).count(), 0);
     assert.match(await hostedSource.getAttribute('title'), new RegExp(`Source commit ${incoming.slice(0, 7)}`));
+    assert.equal(await copyBranchName(app, hostedSource), 'topic/hosted');
     async function verifyDashedLink(commitId, entersCommitLane = false) {
       await page.waitForFunction(({ id, entersCommitLane }) => {
         const canvas = document.querySelector(`[data-commit-id="${id}"] canvas`);
@@ -917,6 +936,7 @@ test('show and resolve merge conflicts in the desktop app', { timeout: 60_000 },
     const localSource = page.getByText('Squashed from abort-example', { exact: true }).first();
     await localSource.waitFor();
     assert.match(await localSource.getAttribute('title'), new RegExp(`Source commit ${abortExample.slice(0, 7)}`));
+    assert.equal(await copyBranchName(app, localSource), 'abort-example');
     await verifyDashedLink(git('rev-parse', 'HEAD'));
     await indicator('Squash ready to commit').waitFor({ state: 'hidden' });
     assert.equal(git('show', '-s', '--format=%P', 'HEAD'), beforeAbort);
@@ -1038,6 +1058,16 @@ test('browse, stage and commit local changes in the desktop app', { timeout: 90_
     assert.equal(await remoteFeatureBadge.innerText(), 'feature');
     assert.equal(await remoteFeatureBadge.getByRole('img', { name: 'Local branch' }).count(), 0);
     assert.equal(await remoteFeatureBadge.getByRole('img', { name: 'Remote branch' }).count(), 1);
+    // A branch name in the history adds a copy action to the commit menu; the rest of the row does not.
+    const badgeMenu = await chooseBranchAction(remoteFeatureBadge, 'copy-branch-name');
+    assert.equal(badgeMenu.copied, 'feature');
+    assert.ok(badgeMenu.labels.includes('Create branch here…'));
+    const rowMenu = await chooseBranchAction(merge.locator('time'), 'create-tag');
+    assert.equal(rowMenu.labels.includes('Copy branch name'), false);
+    const tagDialog = page.getByRole('dialog', { name: 'Create tag' });
+    await tagDialog.waitFor();
+    await page.keyboard.press('Escape');
+    await tagDialog.waitFor({ state: 'hidden' });
     assert.equal(await merge.locator('canvas').evaluate((canvas) => {
       const x = Math.round(32 * devicePixelRatio);
       const y = canvas.height - 2;

@@ -326,13 +326,18 @@ if (!installerEvent) app.whenReady().then(() => {
     ['soft', 'Soft · keep changes staged'], ['mixed', 'Mixed · keep changes unstaged'], ['hard', 'Hard · discard changes…'],
   ];
 
-  ipcMain.handle('repo:commit-menu', async (event, path: string, id: string) => {
+  ipcMain.handle('repo:commit-menu', async (event, path: string, id: string, branch?: unknown) => {
     const owner = requireWindow(event);
     const commit = requireCommit(event, path, id);
     const repo = requireRepository(event, path);
     const actions: [CommitOperation, string][] = [['revert', 'Revert commit…'], ['cherry-pick', 'Cherry-pick commit…']];
     const editable = await withCommandHistory(false, () => isOnCheckout(path, commit.id)).catch(() => false);
+    const copyBranch: MenuItemConstructorOptions[] = typeof branch === 'string' ? [
+      { id: 'copy-branch-name', label: 'Copy branch name', click: () => clipboard.writeText(branch) },
+      { type: 'separator' },
+    ] : [];
     Menu.buildFromTemplate([
+      ...copyBranch,
       { id: 'create-branch-from-commit', label: 'Create branch here…', click: () => {
         if (!owner.isDestroyed()) owner.webContents.send('repo:create-branch-requested', path, { kind: 'commit', name: commit.id });
       } },

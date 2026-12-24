@@ -20,7 +20,7 @@ const titan: Titan = {
   moveTab: (path, index) => ipcRenderer.invoke('repo:move', path, index),
   details: (path, id, manual) => ipcRenderer.invoke('repo:details', path, id, manual),
   copyCommitSha: (path, id) => ipcRenderer.invoke('repo:copy-commit-sha', path, id),
-  commitMenu: (path, id) => ipcRenderer.invoke('repo:commit-menu', path, id),
+  commitMenu: (path, id, branch) => ipcRenderer.invoke('repo:commit-menu', path, id, branch),
   onCommitOperation: (listener) => {
     const handle = (_event: unknown, path: string, id: string, operation: CommitOperation) => listener(path, id, operation);
     ipcRenderer.on('repo:commit-operation-requested', handle);
