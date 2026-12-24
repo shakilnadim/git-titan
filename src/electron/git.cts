@@ -374,7 +374,8 @@ export function getDiff(path: string, commit: Commit, file: ChangedFile, wholeFi
 }
 
 function patchOptions(wholeFile?: boolean) {
-  return ['--no-color', '--no-ext-diff', '--no-textconv', ...(wholeFile === true ? ['--unified=2147483647'] : [])];
+  // Git can emit overlapping hunks when the context size is the maximum signed integer.
+  return ['--no-color', '--no-ext-diff', '--no-textconv', ...(wholeFile === true ? ['--unified=1000000000'] : [])];
 }
 
 async function addUnchangedContent(path: string, patch: string, blob: string) {

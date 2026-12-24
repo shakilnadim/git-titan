@@ -2388,6 +2388,7 @@ test('discard selected local changes from the file menu and diff', { timeout: 25
   git('config', 'user.name', 'Titan Test');
   git('config', 'user.email', 'titan@example.test');
   git('config', 'commit.gpgsign', 'false');
+  git('config', 'core.autocrlf', 'false');
   write('tracked.txt', 'Committed');
   write('other.txt', 'Clean');
   const original = Array.from({ length: 40 }, (_, index) => `Original line ${index + 1}`);
