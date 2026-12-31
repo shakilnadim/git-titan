@@ -382,8 +382,12 @@ test('show action commands in each repository tab’s footer history', { timeout
     const local = page.getByRole('complementary', { name: 'Local changes' });
     await local.getByRole('button', { name: /note\.txt/, exact: false }).first().click();
     await history.getByRole('button', { name: /diff .*--no-index .*note\.txt.*Exit 1/ }).waitFor();
+    // Opening the diff checks the file's status, and Refresh records a second check.
+    const statusChecks = history.getByRole('button', { name: /status --porcelain.*Exit 0/ });
+    assert.equal(await statusChecks.count(), 1);
     await local.getByRole('button', { name: 'Refresh', exact: true }).click();
-    await history.getByRole('button', { name: /status --porcelain.*Exit 0/ }).waitFor();
+    await statusChecks.nth(1).waitFor();
+    assert.equal(await statusChecks.count(), 2);
     await local.getByRole('button', { name: 'Stage note.txt', exact: true }).click();
     const stage = history.getByRole('button', { name: / add --all -- note\.txt.*Exit 0/ });
     await stage.waitFor();
