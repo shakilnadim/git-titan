@@ -1924,11 +1924,15 @@ test('publish, push, pull, check out and delete branches through local Git remot
     git(fixture, 'clone', backup, peer);
     const incoming = commit(peer, 'incoming.txt', 'Pull this commit');
     git(peer, 'push', 'origin', 'main');
+    const mainBranch = page.getByRole('complementary', { name: 'Repository references' }).getByRole('button', { name: 'main', exact: true });
+    await mainBranch.click();
+    await history.getByRole('button', { name: /Start remote workflow/, pressed: true }).waitFor();
     await pull.click();
     const pulledNotice = page.getByRole('status').filter({ hasText: 'Pull complete.' });
     await pulledNotice.waitFor();
     assert.equal(git(repo, 'rev-parse', 'HEAD'), incoming);
-    await history.getByRole('button', { name: /Pull this commit/ }).waitFor();
+    await history.getByRole('button', { name: /Pull this commit/, pressed: true }).waitFor();
+    await page.getByRole('complementary', { name: 'Commit details' }).getByRole('heading', { name: 'Pull this commit' }).waitFor();
     await pulledNotice.waitFor({ state: 'hidden', timeout: 9_000 });
 
     const outgoing = commit(repo, 'outgoing.txt', 'Push this commit');

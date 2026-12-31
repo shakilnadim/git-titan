@@ -2043,7 +2043,7 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
   searchMode: SearchMode | null;
   onSearchModeChange: (mode: SearchMode) => void;
   onCloseSearch: () => void;
-  onPull: () => void;
+  onPull: () => Promise<Repository | undefined>;
   onPush: () => void;
   onRepositoryUpdate: (repo: Repository) => void;
   onSuccess: (path: string, text: string) => void;
@@ -2055,6 +2055,7 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
   const [searchCommit, setSearchCommit] = useState<Commit>();
   const [fileHistory, setFileHistory] = useState<OpenFileHistory>();
   const pendingCommitSelection = useRef<string | null>(null);
+  const [pulledHead, setPulledHead] = useState<string>();
   const [file, setFile] = useState<FileSelection>();
   const [stashes, setStashes] = useState<StashEntry[]>();
   const [stashBusy, setStashBusy] = useState(false);
@@ -2342,6 +2343,24 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     selectCommit(id, branch);
     workspace.current?.querySelector(`[data-commit-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
   }
+
+  async function pull() {
+    const next = await onPull();
+    if (next && next.head !== repo.head) setPulledHead(next.head);
+  }
+
+  const revealPulledHead = useEffectEvent((head: string) => {
+    // Leave local changes and stashes open.
+    if (typeof selected !== 'string') return;
+    selectRef(head, selectedBranch && repo.refs.find((ref) => ref.id === head && ref.kind === selectedBranch.kind && ref.name === selectedBranch.name));
+  });
+
+  // Runs after the pulled commits have rendered, so the new row can be scrolled into view.
+  useEffect(() => {
+    if (!pulledHead) return;
+    revealPulledHead(pulledHead);
+    setPulledHead(undefined);
+  }, [pulledHead]);
 
   function selectSearchResult(result: Commit) {
     setFileHistory(undefined);
@@ -2641,7 +2660,7 @@ function RepositoryWorkspace({ repo, syncing, searchMode, onSearchModeChange, on
     <div className="repository-actions" role="group" aria-label="Repository actions">
       <div className="remote-actions" role="group" aria-label="Remote actions">
         <button type="button" className="action-button" disabled={Boolean(syncing)} title={destination ? `Pull from ${destination}` : undefined}
-          onClick={onPull}><ActionIcon name="pull" />{syncing === 'pull' ? 'Pulling…' : 'Pull'}</button>
+          onClick={() => void pull()}><ActionIcon name="pull" />{syncing === 'pull' ? 'Pulling…' : 'Pull'}</button>
         <button type="button" className="action-button" disabled={Boolean(syncing)} title={destination ? `Push to ${destination}` : undefined}
           onClick={onPush}><ActionIcon name="push" />{syncing === 'push' ? 'Pushing…' : 'Push'}</button>
       </div>
@@ -2959,13 +2978,15 @@ function App() {
     showSyncStatus(repo, { running: action });
     try {
       const result = await window.titan.syncBranch(repo.path, action, repo.branch, remote, lease);
-      if ('repo' in result) updateRepository(result.repo);
+      const updated = 'repo' in result ? result.repo : undefined;
+      if (updated) updateRepository(updated);
       if (result.error) showSyncStatus(repo, { error: result.error, forcePushLease: result.forcePushLease });
       else if ('refreshError' in result) showSyncStatus(repo, { error: `${label} completed. Reopen the repository to refresh its history.\n${result.refreshError}` });
       else {
         showSyncStatus(repo, {});
         notifySuccess(repo.path, `${label} complete.`);
       }
+      return updated;
     } catch (reason) {
       showSyncStatus(repo, { error: message(reason) });
     }
@@ -3029,7 +3050,7 @@ function App() {
       {'repo' in tab ? <RepositoryWorkspace repo={tab.repo} syncing={syncStatus[tab.path]?.running} onRepositoryUpdate={updateRepository}
         searchMode={tab.path === session.activePath ? searchMode : null} onSearchModeChange={setSearchMode} onCloseSearch={() => setSearchMode(null)}
         onSuccess={notifySuccess}
-        onPull={() => void syncRepository(tab.repo, 'pull')} onPush={() => push(tab.repo)} /> : <section className="welcome">
+        onPull={() => syncRepository(tab.repo, 'pull')} onPush={() => push(tab.repo)} /> : <section className="welcome">
         <div className="welcome-card">
           <h1>Repository unavailable</h1>
           <p>{tab.path}</p>
